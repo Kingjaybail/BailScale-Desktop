@@ -1,0 +1,164 @@
+@using System.Globalization
+
+<div class="bc-chart">
+    <div class="bc-legend">
+        @foreach (var point in Legend)
+        {
+            <span><i style="@($"background:{point.Color}")"></i>@point.Name</span>
+        }
+    </div>
+    <div class="bc-plot" @onmouseleave="ClearTip">
+        <svg viewBox="0 0 640 210" role="img">
+            @foreach (var tick in Ticks())
+            {
+                <line x1="44" y1="@N(tick.Y)" x2="628" y2="@N(tick.Y)" class="bc-grid" />
+                @Tick(tick.Label, 40, tick.Y + 3, "end")
+            }
+            @foreach (var bar in Bars())
+            {
+                <g @onmouseenter="() => ShowTip(bar)">
+                    <rect x="@N(bar.X)" y="@N(PlotTop)" width="@N(bar.W)" height="@N(PlotBottom - PlotTop)" class="bc-hit" />
+                    <rect x="@N(bar.X)" y="@N(bar.Y)" width="@N(bar.W)" height="@N(bar.H)" fill="@bar.Color" />
+                </g>
+                @if (bar.ShowValue)
+                {
+                    @Tick(bar.Label, bar.LabelX, bar.LabelY, "middle")
+                }
+            }
+            @foreach (var caption in Captions())
+            {
+                @Tick(caption.Label, caption.X, 202, "middle")
+            }
+        </svg>
+        @if (tip is not null)
+        {
+            <div class="bc-tip" style="@TipStyle(tip)">
+                <strong style="@($"color:{tip.Color}")">@tip.Name</strong>
+                @if (!string.IsNullOrWhiteSpace(tip.Series))
+                {
+                    <span>@tip.Series</span>
+                }
+                <span>@tip.Value</span>
+            </div>
+        }
+    </div>
+    @if (!string.IsNullOrWhiteSpace(Axis))
+    {
+        <div class="bc-axis">@Axis</div>
+    }
+</div>
+
+@code {
+    const double PlotLeft = 44;
+    const double PlotRight = 628;
+    const double PlotTop = 18;
+    const double PlotBottom = 176;
+
+    [Parameter] public IReadOnlyList<BarSeries> Series { get; set; } = [];
+    [Parameter] public string Axis { get; set; } = "";
+    [Parameter] public string Format { get; set; } = "0";
+
+    IEnumerable<BarPoint> Legend => Series.FirstOrDefault()?.Points ?? [];
+    Tip? tip;
+
+    void ShowTip(DrawnBar bar) => tip = new Tip
+    {
+        Name = bar.Name,
+        Series = Series.Count > 1 ? bar.Series : "",
+        Value = bar.Label,
+        Color = bar.Color,
+        Left = (bar.X + bar.W / 2) / 640 * 100,
+        Top = bar.Y / 210 * 100
+    };
+
+    void ClearTip() => tip = null;
+
+    static string TipStyle(Tip value)
+    {
+        string place = value.Top < 22 ? "translate(-50%, 8px)" : "translate(-50%, calc(-100% - 8px))";
+        return $"left:{value.Left.ToString("0.##", CultureInfo.InvariantCulture)}%;top:{value.Top.ToString("0.##", CultureInfo.InvariantCulture)}%;transform:{place}";
+    }
+
+    RenderFragment Tick(string content, double x, double y, string anchor) => builder =>
+    {
+        builder.OpenElement(0, "text");
+        builder.AddAttribute(1, "x", N(x));
+        builder.AddAttribute(2, "y", N(y));
+        builder.AddAttribute(3, "text-anchor", anchor);
+        builder.AddAttribute(4, "class", "bc-tick");
+        builder.AddContent(5, content);
+        builder.CloseElement();
+    };
+
+    IEnumerable<(double Y, string Label)> Ticks()
+    {
+        double top = Ceiling();
+        for (int i = 0; i <= 4; i++)
+        {
+            double value = top * i / 4;
+            double y = PlotBottom - (PlotBottom - PlotTop) * i / 4;
+            yield return (y, value.ToString(Format, CultureInfo.InvariantCulture));
+        }
+    }
+
+    IEnumerable<DrawnBar> Bars()
+    {
+        int groups = Math.Max(1, Series.Count);
+        int count = Series.Select(series => series.Points.Count).DefaultIfEmpty(1).Max();
+        if (count == 0)
+            yield break;
+        double top = Ceiling();
+        double span = PlotBottom - PlotTop;
+        double groupWidth = (PlotRight - PlotLeft) / groups;
+        double inner = groupWidth * 0.82;
+        double barWidth = Math.Max(2, inner / count - 3);
+        bool show = barWidth >= 16;
+        for (int g = 0; g < Series.Count; g++)
+        {
+            double origin = PlotLeft + g * groupWidth + (groupWidth - (barWidth + 3) * Series[g].Points.Count) / 2;
+            for (int i = 0; i < Series[g].Points.Count; i++)
+            {
+                var point = Series[g].Points[i];
+                double height = top <= 0 ? 0 : Math.Clamp(point.Value, 0, top) / top * span;
+                double x = origin + i * (barWidth + 3);
+                double y = PlotBottom - height;
+                yield return new DrawnBar(point.Name, Series[g].Label, x, y, barWidth, Math.Max(height, point.Value > 0 ? 1 : 0), point.Color, point.Value.ToString(Format, CultureInfo.InvariantCulture), x + barWidth / 2, Math.Max(12, y - 4), show);
+            }
+        }
+    }
+
+    IEnumerable<(double X, string Label)> Captions()
+    {
+        if (Series.Count < 2)
+            yield break;
+        double groupWidth = (PlotRight - PlotLeft) / Series.Count;
+        for (int i = 0; i < Series.Count; i++)
+            yield return (PlotLeft + groupWidth * i + groupWidth / 2, Series[i].Label);
+    }
+
+    double Ceiling()
+    {
+        double max = Series.SelectMany(series => series.Points).Select(point => point.Value).DefaultIfEmpty(1).Max();
+        if (max <= 0)
+            return 1;
+        double padded = max * 1.18;
+        double exp = Math.Pow(10, Math.Floor(Math.Log10(padded)));
+        double unit = padded / exp;
+        double nice = unit <= 1 ? 1 : unit <= 2 ? 2 : unit <= 2.5 ? 2.5 : unit <= 5 ? 5 : 10;
+        return nice * exp;
+    }
+
+    static string N(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    sealed record DrawnBar(string Name, string Series, double X, double Y, double W, double H, string Color, string Label, double LabelX, double LabelY, bool ShowValue);
+
+    sealed class Tip
+    {
+        public string Name { get; set; } = "";
+        public string Series { get; set; } = "";
+        public string Value { get; set; } = "";
+        public string Color { get; set; } = "";
+        public double Left { get; set; }
+        public double Top { get; set; }
+    }
+}

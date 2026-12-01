@@ -1,0 +1,286 @@
+@page "/ai"
+@inject HttpClient Http
+@inject NavigationManager Nav
+@inject AiSession Session
+
+<PageTitle>AI analysis</PageTitle>
+
+<div class="page-head">
+    <h1>AI analysis</h1>
+</div>
+<p class="hint">Pick the games and the result. The ranking stays on this computer.</p>
+<div class="analysis-pick">
+    <div class="mode-row">
+        <span class="hint">Predict</span>
+        <button type="button" class="btn btn-sm @(target == "win" ? "btn-info" : "btn-outline-light")" @onclick='() => target = "win"'>Win or loss</button>
+        <button type="button" class="btn btn-sm @(target == "difference" ? "btn-info" : "btn-outline-light")" @onclick='() => target = "difference"'>Goal difference</button>
+        <button type="button" class="btn btn-sm @(target == "score" ? "btn-info" : "btn-outline-light")" @onclick='() => target = "score"'>Box score</button>
+    </div>
+    <div class="group-picks">
+        <button type="button" class="@(scope == "all" ? "selected" : null)" @onclick="PickAll">All replays</button>
+        @foreach (var folder in library?.Folders ?? [])
+        {
+            <button type="button" class="@(scope == "folder" && pickedFolder == folder.Id ? "selected" : null)" @onclick="() => PickFolder(folder.Id)">@folder.Name</button>
+        }
+    </div>
+    @if (scope is "folder" or "all")
+    {
+        <div class="mode-row">
+            <span class="hint">Mode</span>
+            <button type="button" class="btn btn-sm @(string.IsNullOrEmpty(modeFilter) ? "btn-info" : "btn-outline-light")" @onclick='() => SetMode("")'>All modes</button>
+            @foreach (var mode in Modes)
+            {
+                <button type="button" class="btn btn-sm @(modeFilter == mode ? "btn-info" : "btn-outline-light")" @onclick="() => SetMode(mode)">@mode</button>
+            }
+            @if (Modes.Count == 0)
+            {
+                <span class="hint">No team-size mode was recorded on these replays.</span>
+            }
+        </div>
+    }
+    <div class="mode-row ai-player-row">
+        <span class="hint">Player</span>
+        @if (picked.Count == 0)
+        {
+            <span class="hint">Pick games first, then choose a player for the written notes.</span>
+        }
+        else
+        {
+            <button type="button" class="player-chip @(string.IsNullOrEmpty(player) ? "on" : null)" @onclick='() => player = ""'>Everyone</button>
+            @foreach (var name in Names)
+            {
+                <button type="button" class="player-chip @(SamePlayer(name) ? "on" : null)" @onclick="() => PickPlayer(name)">@name</button>
+            }
+        }
+    </div>
+    <div class="ai-run">
+        <button type="button" class="btn btn-sm btn-info" disabled="@(picked.Count == 0)" @onclick="Run">Run</button>
+        <span class="hint">@SelectionHint</span>
+    </div>
+    <p class="hint">Run opens the ranking and the notes on their own page. Powerslide, time in the air, and boost per minute are not recorded, so they are not ranked. The model writes the notes from the recorded statistics and the outliers. It compares the player you pick with the other players in these games, not a pro average. Mode uses the team size recorded on each replay, like 2v2 or 3v3.</p>
+    <div class="replay-picks ai-picks">
+        @foreach (var replay in ShownReplays)
+        {
+            <button type="button" class="@(picked.Contains(replay.Id) ? "selected" : null)" @onclick="() => ToggleReplay(replay.Id)">
+                <span class="replay-name">@replay.Name</span>
+                <span class="replay-meta">
+                    @if (!string.IsNullOrEmpty(ModeOf(replay)))
+                    {
+                        <span class="muted">@ModeOf(replay)</span>
+                    }
+                    <span class="muted">@replay.SavedAt.ToLocalTime().ToString("MMM d")</span>
+                    <span class="band-blue">@replay.BlueScore</span>
+                    <span class="muted">–</span>
+                    <span class="band-orange">@replay.OrangeScore</span>
+                </span>
+            </button>
+        }
+    </div>
+</div>
+@if (!string.IsNullOrEmpty(error))
+{
+    <p class="analysis-error">@error</p>
+}
+
+@code {
+    const int MaxGames = 100;
+
+    ReplayLibrary? library;
+    string target = "win";
+    string player = "";
+    string scope = "";
+    long pickedFolder;
+    string modeFilter = "";
+    string error = "";
+    string trimNote = "";
+    readonly HashSet<long> picked = [];
+
+    string ResultPhrase => target switch
+    {
+        "difference" => "the goal difference",
+        "score" => "the scoreboard score",
+        _ => "who won and who lost"
+    };
+
+    IEnumerable<StoredReplay> SourceReplays
+    {
+        get
+        {
+            var all = library?.Replays ?? [];
+            if (scope == "folder" && pickedFolder > 0)
+                return all.Where(replay => replay.FolderId == pickedFolder);
+            if (scope == "all")
+                return all;
+            return all;
+        }
+    }
+
+    IEnumerable<StoredReplay> FilteredSource =>
+        string.IsNullOrEmpty(modeFilter)
+            ? SourceReplays
+            : SourceReplays.Where(replay => ModeOf(replay) == modeFilter);
+
+    IEnumerable<StoredReplay> ShownReplays =>
+        scope is "folder" or "all"
+            ? FilteredSource.OrderByDescending(replay => replay.SavedAt).ThenByDescending(replay => replay.Id)
+            : (library?.Replays ?? []).OrderByDescending(replay => replay.SavedAt).ThenByDescending(replay => replay.Id);
+
+    List<string> Modes =>
+        SourceReplays
+            .Select(ModeOf)
+            .Where(mode => !string.IsNullOrEmpty(mode))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(mode => mode, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    List<string> Names =>
+        (library?.Replays ?? [])
+            .Where(replay => picked.Contains(replay.Id))
+            .SelectMany(replay => replay.BluePlayers.Concat(replay.OrangePlayers))
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    string SelectionHint
+    {
+        get
+        {
+            var text = picked.Count + " selected. Up to " + MaxGames + ".";
+            if (string.IsNullOrEmpty(player))
+                text += " Ranking only unless you pick a player for notes.";
+            else
+                text += " Notes will be written for " + player + ".";
+            if (!string.IsNullOrEmpty(trimNote))
+                text += " " + trimNote;
+            return text;
+        }
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            library = await Http.GetFromJsonAsync<ReplayLibrary>("api/replays");
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    void PickAll()
+    {
+        scope = "all";
+        pickedFolder = 0;
+        ApplyScope();
+    }
+
+    void PickFolder(long id)
+    {
+        var ids = (library?.Replays ?? []).Where(replay => replay.FolderId == id).Select(replay => replay.Id).ToList();
+        if (ids.Count == 0)
+        {
+            error = "That group has no replays.";
+            return;
+        }
+
+        scope = "folder";
+        pickedFolder = id;
+        ApplyScope();
+    }
+
+    void SetMode(string mode)
+    {
+        modeFilter = mode;
+        if (scope is "folder" or "all")
+            ApplyScope();
+        else
+            KeepPlayer();
+    }
+
+    void ApplyScope()
+    {
+        var matches = FilteredSource
+            .OrderByDescending(replay => replay.SavedAt)
+            .ThenByDescending(replay => replay.Id)
+            .ToList();
+        if (matches.Count == 0)
+        {
+            picked.Clear();
+            trimNote = "";
+            error = string.IsNullOrEmpty(modeFilter)
+                ? "No replays in that selection."
+                : "No " + modeFilter + " replays in that selection.";
+            KeepPlayer();
+            return;
+        }
+
+        picked.Clear();
+        var take = matches.Take(MaxGames).ToList();
+        foreach (var replay in take)
+            picked.Add(replay.Id);
+        trimNote = matches.Count > MaxGames
+            ? "Using the " + MaxGames + " most recent of " + matches.Count + " matching games."
+            : "";
+        error = "";
+        KeepPlayer();
+    }
+
+    void ToggleReplay(long id)
+    {
+        if (!picked.Add(id))
+            picked.Remove(id);
+        if (picked.Count > MaxGames)
+        {
+            picked.Remove(id);
+            error = "Analyze up to " + MaxGames + " replays at a time.";
+            return;
+        }
+
+        scope = "manual";
+        pickedFolder = 0;
+        trimNote = "";
+        error = "";
+        KeepPlayer();
+    }
+
+    void PickPlayer(string name) => player = name;
+
+    bool SamePlayer(string name) =>
+        string.Equals(player, name, StringComparison.OrdinalIgnoreCase);
+
+    void KeepPlayer()
+    {
+        if (string.IsNullOrEmpty(player))
+            return;
+        var match = Names.FirstOrDefault(name => SamePlayer(name));
+        player = match ?? "";
+    }
+
+    static string ModeOf(StoredReplay replay)
+    {
+        var playlist = replay.Playlist ?? "";
+        if (string.IsNullOrWhiteSpace(playlist))
+            return "";
+        var mode = playlist.Split(['·', ' '], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "";
+        return mode.Contains('v', StringComparison.OrdinalIgnoreCase) ? mode : "";
+    }
+
+    void Run()
+    {
+        if (picked.Count == 0)
+            return;
+        Session.ReplayIds = picked.ToArray();
+        Session.Target = target;
+        Session.Player = player;
+        Session.Phrase = ResultPhrase;
+        Session.Report = null;
+        Session.Notes = null;
+        Session.RankingError = "";
+        Session.NotesError = "";
+        Session.RankingBusy = true;
+        Session.NotesBusy = !string.IsNullOrWhiteSpace(player);
+        Nav.NavigateTo("/ai/report");
+    }
+}

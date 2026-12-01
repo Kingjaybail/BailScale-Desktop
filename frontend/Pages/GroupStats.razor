@@ -1,0 +1,594 @@
+@using RLCoach.Frontend.Models
+@inject HttpClient Http
+
+<div class="stat-cats">
+    @foreach (var cat in ShownCategories)
+    {
+        <button type="button" class="@(category == cat ? "on" : "")" @onclick="() => PickCategory(cat)">@cat</button>
+    }
+</div>
+@if (!PerGame && category != "Breakdown")
+{
+    <div class="avg-toggle">
+        <button type="button" class="@(average ? "on" : "")" @onclick="() => average = true">Average</button>
+        <button type="button" class="@(!average ? "on" : "")" @onclick="() => average = false">Total</button>
+    </div>
+}
+
+@if (loading)
+{
+    <p class="muted">Reading replay stats...</p>
+}
+else if (!string.IsNullOrEmpty(error))
+{
+    <p class="text-danger">@error</p>
+}
+else if (category == "Breakdown" && View == "players")
+{
+    <p class="hint">Open a player to compare them with the average of every player in this group. In coach mode this is a searchable stats dump. Otherwise it splits higher-is-better and lower-is-better. The arrow points up when the number is higher and down when it is lower. Green is better than that average. Red is worse.</p>
+    @if (Board().Count == 0)
+    {
+        <p class="muted">No player stats in this group.</p>
+    }
+    else
+    {
+        <ScoreBreakdown Players="Board()" AverageLabel="Series avg" />
+    }
+}
+else
+{
+    <div class="series-wrap">
+        <table class="stat-table">
+            <thead>
+                <tr>
+                    @foreach (var col in Columns)
+                    {
+                        <th class="sortable @(sortKey == col.Key ? "sorted" : "")" @onclick="() => ToggleSort(col.Key)">
+                            @col.Label
+                            @if (sortKey == col.Key)
+                            {
+                                <span class="sort-mark">@(sortDesc ? "▼" : "▲")</span>
+                            }
+                        </th>
+                    }
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var row in Rows())
+                {
+                    <tr class="@RowClass(row)">
+                        @foreach (var col in Columns)
+                        {
+                            <td class="@CellClass(col)">
+                                @if (col.Key == "game")
+                                {
+                                    <div class="who-name">@row.Game</div>
+                                    @if (!string.IsNullOrWhiteSpace(row.Map))
+                                    {
+                                        <div class="who-sub">@row.Map</div>
+                                    }
+                                    <div class="who-sub">@row.When</div>
+                                    <span class="result-pill @(row.Won ? "win" : row.Lost ? "loss" : "tie")">@(row.Won ? "win" : row.Lost ? "loss" : "tie")</span>
+                                }
+                                else if (col.Kind == ColKind.Text)
+                                {
+                                    <div class="who-name">@row.Name</div>
+                                    @if (!string.IsNullOrWhiteSpace(row.Lineup))
+                                    {
+                                        <div class="who-sub">@row.Lineup</div>
+                                    }
+                                }
+                                else
+                                {
+                                    @Format(row, col)
+                                }
+                            </td>
+                        }
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+
+@code {
+    static readonly string[] Categories = ["Core", "Demos", "Boost", "Positioning", "Movement"];
+    static readonly HashSet<string> RateKeys = new(StringComparer.Ordinal) { "boostAverage", "ballDistance", "averageSpeed" };
+
+    static readonly StatCol[] CoreCols =
+    [
+        new("win", "Win %", ColKind.Percent),
+        new("score", "Score", ColKind.Count),
+        new("shots", "Shots", ColKind.Count),
+        new("goals", "Goals", ColKind.Count),
+        new("shooting", "Shooting Percentage", ColKind.Percent),
+        new("shotsAgainst", "Shots Conceded", ColKind.Count),
+        new("goalsAgainst", "Goals Conceded", ColKind.Count),
+        new("assists", "Assists", ColKind.Count),
+        new("saves", "Saves", ColKind.Count)
+    ];
+
+    static readonly StatCol[] DemoCols =
+    [
+        new("demosInflicted", "Demos Inflicted", ColKind.Count),
+        new("demosReceived", "Demos Taken", ColKind.Count)
+    ];
+
+    static readonly StatCol[] BoostCols =
+    [
+        new("boostAverage", "Average Boost", ColKind.Rate),
+        new("boostHigh", "Time on High Boost", ColKind.Duration),
+        new("smallPads", "Small Boost Pads", ColKind.Count),
+        new("largePads", "Large Boost Pads", ColKind.Count),
+        new("boostLostGround", "Boost Wasted on Ground", ColKind.Duration),
+        new("boostLostSupersonic", "Boost Wasted at Top Speed", ColKind.Duration),
+        new("boostLow", "Time on Low Boost", ColKind.Duration),
+        new("outOfBoost", "Time with No Boost", ColKind.Duration)
+    ];
+
+    static readonly StatCol[] PositioningCols =
+    [
+        new("behindBall", "Time Behind the Ball", ColKind.Duration),
+        new("inFront", "Time in Front of the Ball", ColKind.Duration),
+        new("ballDistance", "Distance from the Ball", ColKind.Rate),
+        new("tooFar", "Time Far from the Ball", ColKind.Duration),
+        new("furthest", "Time Furthest from the Ball", ColKind.Duration),
+        new("inOpponentGoal", "Time in Opponent's Goal", ColKind.Duration),
+        new("possessionLosses", "Possession Losses", ColKind.Count)
+    ];
+
+    static readonly StatCol[] MovementCols =
+    [
+        new("distance", "Distance Traveled", ColKind.Duration),
+        new("averageSpeed", "Average Speed", ColKind.Rate),
+        new("speedPercent", "% of Max Speed", ColKind.Percent),
+        new("supersonic", "Time at Supersonic", ColKind.Duration),
+        new("boostSpeed", "Time at Boost Speed", ColKind.Duration),
+        new("slow", "Time Stopped", ColKind.Duration)
+    ];
+
+    [Parameter] public long FolderId { get; set; }
+    [Parameter] public string View { get; set; } = "players";
+    [Parameter] public IReadOnlyList<string> Home { get; set; } = [];
+    [Parameter] public IReadOnlyList<string> Away { get; set; } = [];
+
+    List<GroupGameStat> games = [];
+    bool loading = true;
+    bool average = true;
+    string category = "Core";
+    string sortKey = "";
+    bool sortDesc = true;
+    string? error;
+    long loadedId;
+
+    bool PerGame => View is "player-games" or "teams-games";
+    IEnumerable<string> ShownCategories => View == "players" ? [..Categories, "Breakdown"] : Categories;
+    string WhoKey => View is "teams" or "teams-games" ? "team" : "player";
+    string WhoLabel => WhoKey == "team" ? "Team" : "Player";
+
+    IReadOnlyList<StatCol> Columns
+    {
+        get
+        {
+            var stats = category switch
+            {
+                "Demos" => DemoCols,
+                "Boost" => BoostCols,
+                "Positioning" => PositioningCols,
+                "Movement" => MovementCols,
+                _ => CoreCols
+            };
+            var who = new StatCol(WhoKey, WhoLabel, ColKind.Text);
+            if (PerGame)
+                return [new StatCol("game", "Game", ColKind.Text), who, ..stats];
+            return [who, new StatCol("games", "Games", ColKind.Count), ..stats];
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!string.IsNullOrEmpty(sortKey) && Columns.All(col => col.Key != sortKey))
+            sortKey = "";
+
+        if (category == "Breakdown" && View != "players")
+            category = "Core";
+
+        if (FolderId == 0 || FolderId == loadedId)
+            return;
+
+        loading = true;
+        error = null;
+        try
+        {
+            games = await Http.GetFromJsonAsync<List<GroupGameStat>>($"api/groups/{FolderId}/stats") ?? [];
+            loadedId = FolderId;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            games = [];
+        }
+        finally
+        {
+            loading = false;
+        }
+    }
+
+    void PickCategory(string cat)
+    {
+        category = cat;
+        if (!string.IsNullOrEmpty(sortKey) && Columns.All(col => col.Key != sortKey))
+            sortKey = "";
+    }
+
+    void ToggleSort(string key)
+    {
+        var col = Columns.First(item => item.Key == key);
+        if (sortKey == key)
+        {
+            sortDesc = !sortDesc;
+            return;
+        }
+
+        sortKey = key;
+        sortDesc = col.Kind != ColKind.Text;
+    }
+
+    string CellClass(StatCol col)
+    {
+        if (col.Key == "game")
+            return "who game-cell";
+        if (col.Kind == ColKind.Text)
+            return "who player-cell";
+        return "";
+    }
+
+    string RowClass(StatRow row)
+    {
+        if (!PerGame)
+            return "";
+        if (row.Won)
+            return "result-win";
+        if (row.Lost)
+            return "result-loss";
+        return "";
+    }
+
+    string Format(StatRow row, StatCol col)
+    {
+        var number = Number(row, col.Key);
+        if (col.Kind == ColKind.Percent)
+            return number.ToString("0.#") + "%";
+        if (col.Key == "games")
+            return number.ToString("0");
+        if (StatText.TryFormat(col.Key, number, out var text))
+            return text;
+        if (col.Kind is ColKind.Duration or ColKind.Rate)
+            return number.ToString("0.00");
+        if (PerGame || !average)
+            return number.ToString("0");
+        return number.ToString("0.00");
+    }
+
+    double Number(StatRow row, string key)
+    {
+        if (key == "games")
+            return row.Games;
+        if (key == "win")
+            return row.Games == 0 ? 0 : 100.0 * row.Wins / row.Games;
+        if (key == "shooting")
+        {
+            var shots = row.Get("shots");
+            var goals = row.Get("goals");
+            return shots == 0 ? 0 : 100.0 * goals / shots;
+        }
+
+        if (key == "speedPercent")
+            return StatText.PercentOfMaxValue(Number(row, "averageSpeed"));
+
+        var total = row.Get(key);
+        if (PerGame)
+            return total;
+        if (row.Games == 0)
+            return 0;
+        if (RateKeys.Contains(key) || average)
+            return total / row.Games;
+        return total;
+    }
+
+    List<StatRow> Rows()
+    {
+        var list = (PerGame ? ByGame() : Aggregate()).ToList();
+        if (string.IsNullOrEmpty(sortKey))
+            return list;
+
+        var col = Columns.FirstOrDefault(item => item.Key == sortKey);
+        if (col is null || col.Kind == ColKind.Text)
+        {
+            return sortDesc
+                ? list.OrderByDescending(row => TextOf(row), StringComparer.OrdinalIgnoreCase).ToList()
+                : list.OrderBy(row => TextOf(row), StringComparer.OrdinalIgnoreCase).ToList();
+        }
+
+        return sortDesc
+            ? list.OrderByDescending(row => Number(row, sortKey)).ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ToList()
+            : list.OrderBy(row => Number(row, sortKey)).ThenBy(row => row.Name, StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    string TextOf(StatRow row) => sortKey == "game" ? row.Game : row.Name;
+
+    List<ScoreBoardPlayer> Board() =>
+        Aggregate().Select(row => new ScoreBoardPlayer
+        {
+            Name = row.Name,
+            Team = TeamOf(row.Name),
+            Games = row.Games,
+            Values = ScoreBoard.All.ToDictionary(stat => stat.Key, stat => PerGameNumber(row, stat.Key), StringComparer.Ordinal)
+        }).ToList();
+
+    int TeamOf(string name)
+    {
+        for (int i = games.Count - 1; i >= 0; i--)
+        {
+            var player = games[i].Players.FirstOrDefault(item => Same(item.Name, name));
+            if (player is not null)
+                return player.Team;
+        }
+
+        return 0;
+    }
+
+    static double PerGameNumber(StatRow row, string key)
+    {
+        if (row.Games == 0)
+            return 0;
+        return row.Get(key) / row.Games;
+    }
+
+    string Lineup(string name)
+    {
+        if (Home.Any(player => Same(player, name)))
+            return string.Join(" & ", Home);
+        if (Away.Any(player => Same(player, name)))
+            return string.Join(" & ", Away);
+        return "";
+    }
+
+    bool IsHome(string name) => Home.Any(player => Same(player, name));
+
+    static bool Same(string left, string right) =>
+        string.Equals(left.Trim(), right.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    static int SideScore(GroupGameStat game, int team) => team == 0 ? game.BlueScore : game.OrangeScore;
+
+    static int ShotsAgainst(GroupGameStat game, int team) =>
+        game.Players.Where(player => player.Team != team).Sum(player => player.Shots);
+
+    static int GoalsAgainst(GroupGameStat game, int team) =>
+        team == 0 ? game.OrangeScore : game.BlueScore;
+
+    static bool Won(GroupGameStat game, int team) =>
+        SideScore(game, team) > SideScore(game, team == 0 ? 1 : 0);
+
+    static bool Lost(GroupGameStat game, int team) =>
+        SideScore(game, team) < SideScore(game, team == 0 ? 1 : 0);
+
+    IEnumerable<StatRow> Aggregate()
+    {
+        if (View == "teams")
+        {
+            yield return TeamRow(true);
+            yield return TeamRow(false);
+            yield break;
+        }
+
+        var names = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var game in games)
+        {
+            foreach (var player in game.Players)
+            {
+                if (!string.IsNullOrWhiteSpace(player.Name) && !names.ContainsKey(player.Name))
+                    names[player.Name] = player.Name.Trim();
+            }
+        }
+
+        foreach (var name in names.Values.OrderBy(name => name, StringComparer.OrdinalIgnoreCase))
+            yield return PlayerRow(name);
+    }
+
+    StatRow PlayerRow(string name)
+    {
+        var row = new StatRow { Name = name, Lineup = Lineup(name) };
+        foreach (var game in games)
+        {
+            var player = game.Players.FirstOrDefault(item => Same(item.Name, name));
+            if (player is null)
+                continue;
+            row.Games++;
+            if (Won(game, player.Team))
+                row.Wins++;
+            AddPlayer(row, player, game);
+        }
+
+        return row;
+    }
+
+    StatRow TeamRow(bool home)
+    {
+        var names = home ? Home : Away;
+        var row = new StatRow
+        {
+            Name = names.Count == 0 ? "Unknown" : string.Join(" & ", names),
+            Lineup = names.Count == 0 ? "" : string.Join(", ", names)
+        };
+        foreach (var game in games)
+        {
+            var side = game.Players.Where(player => IsHome(player.Name) == home).ToList();
+            if (side.Count == 0)
+                continue;
+            var team = side[0].Team;
+            row.Games++;
+            if (Won(game, team))
+                row.Wins++;
+            AddSide(row, side, game, team);
+        }
+
+        return row;
+    }
+
+    IEnumerable<StatRow> ByGame()
+    {
+        foreach (var game in games)
+        {
+            if (View == "teams-games")
+            {
+                yield return GameTeam(game, true);
+                yield return GameTeam(game, false);
+                continue;
+            }
+
+            foreach (var player in game.Players.OrderBy(player => player.Team).ThenBy(player => player.Name, StringComparer.OrdinalIgnoreCase))
+            {
+                var row = new StatRow
+                {
+                    Game = game.Name,
+                    Map = game.Map,
+                    When = game.SavedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
+                    Name = player.Name,
+                    Lineup = Lineup(player.Name),
+                    Won = Won(game, player.Team),
+                    Lost = Lost(game, player.Team),
+                    Games = 1
+                };
+                if (Won(game, player.Team))
+                    row.Wins = 1;
+                AddPlayer(row, player, game);
+                yield return row;
+            }
+        }
+    }
+
+    StatRow GameTeam(GroupGameStat game, bool home)
+    {
+        var names = home ? Home : Away;
+        var side = game.Players.Where(player => IsHome(player.Name) == home).ToList();
+        var team = side.Count == 0 ? (home ? 0 : 1) : side[0].Team;
+        var row = new StatRow
+        {
+            Game = game.Name,
+            Map = game.Map,
+            When = game.SavedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm"),
+            Name = names.Count == 0 ? "Unknown" : string.Join(" & ", names),
+            Lineup = names.Count == 0 ? "" : string.Join(", ", names),
+            Won = side.Count > 0 && Won(game, team),
+            Lost = side.Count > 0 && Lost(game, team),
+            Games = 1
+        };
+        if (row.Won)
+            row.Wins = 1;
+        if (side.Count > 0)
+            AddSide(row, side, game, team);
+        return row;
+    }
+
+    static void AddPlayer(StatRow row, GroupPlayerStat player, GroupGameStat game)
+    {
+        row.Add("score", player.Score);
+        row.Add("shots", player.Shots);
+        row.Add("goals", player.Goals);
+        row.Add("assists", player.Assists);
+        row.Add("saves", player.Saves);
+        row.Add("passesGiven", player.PassesGiven);
+        row.Add("passesReceived", player.PassesReceived);
+        row.Add("timeOnBall", player.TimeOnBallSeconds);
+        row.Add("ballTouches", player.BallTouches);
+        row.Add("selfTouches", player.SelfTouches);
+        row.Add("fifties", player.FiftyFifties);
+        row.Add("interceptions", player.Interceptions);
+        row.Add("shotsAgainst", ShotsAgainst(game, player.Team));
+        row.Add("goalsAgainst", GoalsAgainst(game, player.Team));
+        row.Add("demosInflicted", player.DemosInflicted);
+        row.Add("demosReceived", player.DemosReceived);
+        row.Add("boostAverage", player.BoostAverage);
+        row.Add("boostHigh", player.BoostHighSeconds);
+        row.Add("smallPads", player.SmallPads);
+        row.Add("largePads", player.LargePads);
+        row.Add("boostLostGround", player.BoostLostGround);
+        row.Add("boostLostSupersonic", player.BoostLostSupersonic);
+        row.Add("boostLow", player.BoostLowSeconds);
+        row.Add("outOfBoost", player.OutOfBoostSeconds);
+        row.Add("behindBall", player.BehindBallSeconds);
+        row.Add("inFront", player.InFrontSeconds);
+        row.Add("ballDistance", player.BallDistance);
+        row.Add("tooFar", player.TooFarSeconds);
+        row.Add("furthest", player.FurthestSeconds);
+        row.Add("inOpponentGoal", player.InsideOpponentGoalSeconds);
+        row.Add("possessionLosses", player.PossessionLosses);
+        row.Add("distance", player.Distance);
+        row.Add("averageSpeed", player.AverageSpeed);
+        row.Add("supersonic", player.SupersonicSeconds);
+        row.Add("boostSpeed", player.BoostSpeedSeconds);
+        row.Add("slow", player.SlowSeconds);
+    }
+
+    static void AddSide(StatRow row, List<GroupPlayerStat> side, GroupGameStat game, int team)
+    {
+        row.Add("score", side.Sum(player => player.Score));
+        row.Add("shots", side.Sum(player => player.Shots));
+        row.Add("goals", SideScore(game, team));
+        row.Add("assists", side.Sum(player => player.Assists));
+        row.Add("saves", side.Sum(player => player.Saves));
+        row.Add("passesGiven", side.Sum(player => player.PassesGiven));
+        row.Add("passesReceived", side.Sum(player => player.PassesReceived));
+        row.Add("timeOnBall", side.Sum(player => player.TimeOnBallSeconds));
+        row.Add("ballTouches", side.Sum(player => player.BallTouches));
+        row.Add("selfTouches", side.Sum(player => player.SelfTouches));
+        row.Add("fifties", side.Sum(player => player.FiftyFifties));
+        row.Add("interceptions", side.Sum(player => player.Interceptions));
+        row.Add("shotsAgainst", ShotsAgainst(game, team));
+        row.Add("goalsAgainst", GoalsAgainst(game, team));
+        row.Add("demosInflicted", side.Sum(player => player.DemosInflicted));
+        row.Add("demosReceived", side.Sum(player => player.DemosReceived));
+        row.Add("boostAverage", side.Average(player => player.BoostAverage));
+        row.Add("boostHigh", side.Sum(player => player.BoostHighSeconds));
+        row.Add("smallPads", side.Sum(player => player.SmallPads));
+        row.Add("largePads", side.Sum(player => player.LargePads));
+        row.Add("boostLostGround", side.Sum(player => player.BoostLostGround));
+        row.Add("boostLostSupersonic", side.Sum(player => player.BoostLostSupersonic));
+        row.Add("boostLow", side.Sum(player => player.BoostLowSeconds));
+        row.Add("outOfBoost", side.Sum(player => player.OutOfBoostSeconds));
+        row.Add("behindBall", side.Sum(player => player.BehindBallSeconds));
+        row.Add("inFront", side.Sum(player => player.InFrontSeconds));
+        row.Add("ballDistance", side.Average(player => player.BallDistance));
+        row.Add("tooFar", side.Sum(player => player.TooFarSeconds));
+        row.Add("furthest", side.Sum(player => player.FurthestSeconds));
+        row.Add("inOpponentGoal", side.Sum(player => player.InsideOpponentGoalSeconds));
+        row.Add("possessionLosses", side.Sum(player => player.PossessionLosses));
+        row.Add("distance", side.Sum(player => player.Distance));
+        row.Add("averageSpeed", side.Average(player => player.AverageSpeed));
+        row.Add("supersonic", side.Sum(player => player.SupersonicSeconds));
+        row.Add("boostSpeed", side.Sum(player => player.BoostSpeedSeconds));
+        row.Add("slow", side.Sum(player => player.SlowSeconds));
+    }
+
+    sealed record StatCol(string Key, string Label, ColKind Kind);
+
+    enum ColKind { Text, Count, Duration, Rate, Percent }
+
+    sealed class StatRow
+    {
+        public string Name { get; set; } = "";
+        public string Lineup { get; set; } = "";
+        public string Game { get; set; } = "";
+        public string Map { get; set; } = "";
+        public string When { get; set; } = "";
+        public bool Won { get; set; }
+        public bool Lost { get; set; }
+        public int Games { get; set; }
+        public int Wins { get; set; }
+        readonly Dictionary<string, double> sum = new(StringComparer.Ordinal);
+
+        public void Add(string key, double value) => sum[key] = sum.GetValueOrDefault(key) + value;
+        public double Get(string key) => sum.GetValueOrDefault(key);
+    }
+}

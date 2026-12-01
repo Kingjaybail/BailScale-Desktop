@@ -1,0 +1,403 @@
+@page "/ai/report"
+@using System.Globalization
+@using System.Net.Http.Json
+@using System.Text.Json
+@using System.Text.Json.Serialization
+@implements IDisposable
+@inject HttpClient Http
+@inject IJSRuntime Js
+@inject AiSession Session
+@inject AppSettingsState Settings
+
+<PageTitle>AI report</PageTitle>
+
+<div class="ai-report">
+<div class="page-head">
+    <h1>@(string.IsNullOrWhiteSpace(Session.Player) ? "AI report" : "AI report for " + Session.Player)</h1>
+    <div class="ai-head-actions">
+        @if (CanExport)
+        {
+            <button type="button" class="btn btn-sm btn-outline-light" @onclick="Export">Export JSON</button>
+            <button type="button" class="btn btn-sm btn-outline-light" @onclick="Print">Print / PDF</button>
+        }
+        <a class="ai-back" href="/ai">Back to games</a>
+    </div>
+</div>
+
+@if (Session.ReplayIds.Length == 0)
+{
+    <p class="hint">Pick the games on the AI analysis page, then run them.</p>
+}
+else
+{
+    <div class="ai-report-meta">
+        @if (Session.Report is not null)
+        {
+            <p class="hint">@Session.Report.Games games, @Session.Report.Players players. @ExplainSentence</p>
+            @if (Session.Report.Unstable)
+            {
+                <p class="hint">Fewer than 8 games were used, so this ranking can change a lot when more games are added.</p>
+            }
+            @if (Session.Report.TiesLeftOut > 0)
+            {
+                <p class="hint">@(Session.Report.TiesLeftOut == 1 ? "1 tied game was left out." : Session.Report.TiesLeftOut + " tied games were left out.") A tie is neither a win nor a loss.</p>
+            }
+            @if (Settings.CoachMode)
+            {
+                <p class="hint">Coach mode is on. Notes explain comparisons with recorded averages. @(EquationHint)</p>
+            }
+            @foreach (var failure in Session.Report.Failures)
+            {
+                <p class="analysis-error">@failure</p>
+            }
+        }
+        @if (!NotesOnly && !string.IsNullOrEmpty(Session.RankingError))
+        {
+            <p class="analysis-error">@Session.RankingError</p>
+        }
+    </div>
+    <div class="ai-split @(NotesOnly ? "notes-only" : null)">
+        @if (!NotesOnly)
+        {
+        <section class="ai-pane">
+            <h2>How the stats line up</h2>
+            <div class="ai-pane-body">
+            @if (Session.RankingBusy)
+            {
+                <p class="analysis-wait"><span class="spin"></span>Reading replays...</p>
+            }
+            else if (Session.Report is not null && ShownShares.Count > 0)
+            {
+                <p class="hint">Each percentage is that stat's share of this ranking. These shares add up to 100%. A larger share means that stat lined up more strongly with @Session.Phrase in these games.</p>
+                <ul class="feature-rank">
+                    @foreach (var item in ShownShares)
+                    {
+                        <li>
+                            <span>@item.Label</span>
+                            <span class="feature-bar"><span style="@Bar(item.Share)"></span></span>
+                            <span class="feature-share">@item.Share.ToString("0.0")%</span>
+                        </li>
+                    }
+                </ul>
+            }
+            else if (Session.Report is not null)
+            {
+                <p class="hint">@ExplainSentence</p>
+            }
+            </div>
+        </section>
+        }
+        <section class="ai-pane">
+            <h2>Notes</h2>
+            <div class="ai-pane-body">
+            @if (string.IsNullOrWhiteSpace(Session.Player))
+            {
+                <p class="hint">Pick one player on the AI analysis page to write notes.</p>
+            }
+            else
+            {
+                @if (!string.IsNullOrEmpty(Session.NotesError))
+                {
+                    <p class="analysis-error">@Session.NotesError</p>
+                }
+                @if (Session.Notes is not null && !streaming)
+                {
+                    <p class="hint">@Session.Notes.Games games, compared with @Session.Notes.ComparedWith. @Session.Notes.ModelNote</p>
+                }
+                @foreach (var note in ShownNotes)
+                {
+                    <article class="coach-note">
+                        <h3>@note.Title</h3>
+                        <p>@note.Advice</p>
+                    </article>
+                }
+                @if (streaming)
+                {
+                    <p class="coach-writing"><span class="spin"></span>@(string.IsNullOrWhiteSpace(liveStatus) ? "Writing notes." : liveStatus)</p>
+                    @if (liveDraft.Length > 0)
+                    {
+                        <article class="coach-note">
+                            <p>@liveDraft<span class="caret"></span></p>
+                        </article>
+                    }
+                }
+            }
+            </div>
+        </section>
+    </div>
+}
+</div>
+
+@code {
+    bool alive = true;
+    bool streaming;
+    string liveStatus = "";
+    string liveDraft = "";
+    readonly List<CoachNote> liveNotes = [];
+    static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
+
+    static readonly JsonSerializerOptions ExportJson = new()
+    {
+        WriteIndented = true,
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    bool CanExport =>
+        !streaming
+        && Session.ReplayIds.Length > 0
+        && (Session.Report is not null || Session.Notes is not null);
+
+    string EquationHint
+    {
+        get
+        {
+            var equation = Settings.Current.Equations.FirstOrDefault(item => item.Id == Settings.Current.ActiveEquationId);
+            var parts = new List<string>();
+            if (equation is not null)
+                parts.Add("Active equation: " + equation.Name + " (" + equation.Features.Count + " features).");
+            if (Settings.Current.Tendency is not null)
+                parts.Add("Trained model: " + Settings.Current.Tendency.Player + ", explained " + Settings.Current.Tendency.Explained.ToString("0.0") + "%.");
+            return parts.Count == 0 ? "No custom equation is active." : string.Join(" ", parts);
+        }
+    }
+
+    bool NotesOnly =>
+        !string.IsNullOrWhiteSpace(Session.Player)
+        && !Session.RankingBusy
+        && !string.IsNullOrEmpty(Session.RankingError);
+
+    IEnumerable<CoachNote> ShownNotes =>
+        streaming ? liveNotes : Session.Notes?.Notes ?? [];
+
+    string ExplainSentence =>
+        Session.Report is null || Session.Report.Explained < 5
+            ? "The recorded stats barely line up with " + Session.Phrase + " in these games."
+            : "In these games, " + Session.Report.Explained.ToString("0.0") + "% of " + Session.Phrase + " lined up with the recorded stats.";
+
+    List<FeatureShare> ShownShares
+    {
+        get
+        {
+            var items = Session.Report?.Features.Where(item => item.Share > 0).ToList() ?? [];
+            if (items.Count == 0)
+                return items;
+            var tenths = Tenths(items.Select(item => item.Share).ToArray());
+            return items.Select((item, index) => new FeatureShare
+            {
+                Key = item.Key,
+                Label = item.Label,
+                Share = tenths[index]
+            }).Where(item => item.Share > 0).OrderByDescending(item => item.Share).ThenBy(item => item.Label, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+    }
+
+    static double[] Tenths(double[] weights)
+    {
+        var shares = new double[weights.Length];
+        double total = weights.Sum();
+        if (weights.Length == 0 || total <= 0)
+            return shares;
+        var exact = new double[weights.Length];
+        var floor = new int[weights.Length];
+        int used = 0;
+        for (int i = 0; i < weights.Length; i++)
+        {
+            exact[i] = 1000.0 * weights[i] / total;
+            floor[i] = (int)Math.Floor(exact[i] + 1e-8);
+            used += floor[i];
+        }
+
+        int remain = 1000 - used;
+        var order = Enumerable.Range(0, weights.Length).OrderByDescending(i => exact[i] - floor[i]).ToArray();
+        for (int n = 0; n < remain && n < order.Length; n++)
+            floor[order[n]]++;
+        for (int i = 0; i < weights.Length; i++)
+            shares[i] = floor[i] / 10.0;
+        return shares;
+    }
+
+    double TopShare => ShownShares.Count == 0 ? 1 : Math.Max(ShownShares.Max(item => item.Share), 0.1);
+
+    protected override void OnInitialized()
+    {
+        if (Session.ReplayIds.Length == 0)
+            return;
+        _ = LoadRanking();
+        _ = LoadNotes();
+    }
+
+    public void Dispose() => alive = false;
+
+    async Task Print()
+    {
+        if (!CanExport)
+            return;
+        await Js.InvokeVoidAsync("print");
+    }
+
+    async Task Export()
+    {
+        if (!CanExport)
+            return;
+
+        var ranking = Session.Report;
+        var payload = new
+        {
+            player = string.IsNullOrWhiteSpace(Session.Player) ? null : Session.Player,
+            target = Session.Target,
+            phrase = Session.Phrase,
+            replayIds = Session.ReplayIds,
+            ranking = ranking is null ? null : new
+            {
+                ranking.Target,
+                ranking.Note,
+                ranking.Games,
+                ranking.Players,
+                ranking.Rows,
+                ranking.TiesLeftOut,
+                ranking.Explained,
+                ranking.Unstable,
+                ranking.Failures,
+                Features = ShownShares.Count > 0 ? ShownShares : ranking.Features
+            },
+            rankingError = string.IsNullOrWhiteSpace(Session.RankingError) ? null : Session.RankingError,
+            notes = Session.Notes,
+            notesError = string.IsNullOrWhiteSpace(Session.NotesError) ? null : Session.NotesError
+        };
+        var json = JsonSerializer.Serialize(payload, ExportJson);
+        await Js.InvokeVoidAsync("bailscaleDownload", ExportName(), json);
+    }
+
+    string ExportName()
+    {
+        var safe = new string((Session.Player ?? "").Where(c => char.IsLetterOrDigit(c) || c is '-' or '_').ToArray());
+        return string.IsNullOrEmpty(safe) ? "ai-report.json" : "ai-report-" + safe + ".json";
+    }
+
+    string Bar(double share) =>
+        "width:" + Math.Clamp(share / TopShare * 100, 0, 100).ToString("0.0", CultureInfo.InvariantCulture) + "%";
+
+    async Task LoadRanking()
+    {
+        try
+        {
+            var response = await Http.PostAsJsonAsync("api/features", new
+            {
+                replayIds = Session.ReplayIds,
+                target = Session.Target,
+                player = string.IsNullOrWhiteSpace(Session.Player) ? null : Session.Player
+            });
+            if (!response.IsSuccessStatusCode)
+            {
+                var problem = await response.Content.ReadFromJsonAsync<ProblemText>();
+                Session.RankingError = string.IsNullOrWhiteSpace(problem?.Message) ? "The ranking could not be built." : problem.Message;
+                return;
+            }
+
+            Session.Report = await response.Content.ReadFromJsonAsync<FeatureReport>();
+        }
+        catch (Exception ex)
+        {
+            Session.RankingError = ex.Message;
+        }
+        finally
+        {
+            Session.RankingBusy = false;
+            if (alive)
+                StateHasChanged();
+        }
+    }
+
+    async Task LoadNotes()
+    {
+        if (string.IsNullOrWhiteSpace(Session.Player))
+        {
+            Session.NotesBusy = false;
+            return;
+        }
+
+        streaming = true;
+        liveStatus = "Reading the replays.";
+        liveDraft = "";
+        liveNotes.Clear();
+        try
+        {
+            var request = new HttpRequestMessage(HttpMethod.Post, "api/coach")
+            {
+                Content = JsonContent.Create(new { replayIds = Session.ReplayIds, player = Session.Player })
+            };
+            using var response = await Http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
+            if (!response.IsSuccessStatusCode)
+            {
+                var problem = await response.Content.ReadFromJsonAsync<ProblemText>();
+                Session.NotesError = string.IsNullOrWhiteSpace(problem?.Message) ? "The notes could not be written." : problem.Message;
+                return;
+            }
+
+            using var stream = await response.Content.ReadAsStreamAsync();
+            using var reader = new StreamReader(stream);
+            while (true)
+            {
+                var line = await reader.ReadLineAsync();
+                if (line is null)
+                    break;
+                if (string.IsNullOrWhiteSpace(line))
+                    continue;
+                var evt = JsonSerializer.Deserialize<CoachEvent>(line, Json);
+                if (evt is null)
+                    continue;
+                if (evt.Kind == "status")
+                {
+                    liveStatus = evt.Text;
+                    liveDraft = "";
+                }
+                else if (evt.Kind == "token")
+                {
+                    liveDraft += evt.Text;
+                }
+                else if (evt.Kind == "note")
+                {
+                    liveNotes.Add(new CoachNote { Title = evt.Title, Advice = evt.Advice });
+                    liveDraft = "";
+                }
+                else if (evt.Kind == "error")
+                {
+                    Session.NotesError = string.IsNullOrWhiteSpace(evt.Text) ? "The notes could not be written." : evt.Text;
+                    return;
+                }
+                else if (evt.Kind == "done")
+                {
+                    Session.Notes = new CoachReport
+                    {
+                        Player = evt.Player,
+                        Games = evt.Games,
+                        ComparedWith = string.IsNullOrWhiteSpace(evt.ComparedWith) ? "the other players in these games" : evt.ComparedWith,
+                        ModelNote = evt.ModelNote,
+                        ModelReady = evt.ModelReady,
+                        Notes = liveNotes.ToList()
+                    };
+                }
+
+                if (alive)
+                    StateHasChanged();
+            }
+        }
+        catch (Exception ex)
+        {
+            Session.NotesError = ex.Message;
+        }
+        finally
+        {
+            streaming = false;
+            Session.NotesBusy = false;
+            if (alive)
+                StateHasChanged();
+        }
+    }
+
+    sealed class ProblemText
+    {
+        public string Message { get; set; } = "";
+    }
+}

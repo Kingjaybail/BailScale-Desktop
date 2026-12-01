@@ -1,0 +1,4 @@
+The coaching model file qwen2.5-1.5b-instruct-q4_k_m.gguf is Qwen2.5-1.5B-Instruct, quantized for local use.
+Qwen2.5 is licensed under the Apache License 2.0.
+The model is loaded by LLamaSharp, which uses llama.cpp.
+It runs on this computer. BailScale does not send replays or notes to a server.

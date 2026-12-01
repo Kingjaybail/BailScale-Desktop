@@ -1,0 +1,157 @@
+@page "/watcher"
+@implements IDisposable
+@using RLCoach.Frontend.Models
+@inject HttpClient Http
+
+<PageTitle>Watcher</PageTitle>
+
+<h1>Replay watcher</h1>
+
+@if (!string.IsNullOrEmpty(error))
+{
+    <p class="text-danger">@error</p>
+}
+else if (status is null)
+{
+    <p class="muted">Loading watcher...</p>
+}
+else
+{
+    <section class="panel">
+        <p class="label">Replay folder</p>
+        <p class="path">@(string.IsNullOrWhiteSpace(status.Folder) ? "No folder selected" : status.Folder)</p>
+        <p>Status: <span class="@(status.Running ? "pill on" : "pill")">@(status.Running ? "Running" : "Stopped")</span></p>
+        <div class="actions">
+            <button class="btn btn-ghost" disabled="@busy" @onclick="Browse">@(busy ? "Waiting for folder..." : "Choose folder")</button>
+            <button class="btn btn-primary" disabled="@status.Running" @onclick="Start">Start</button>
+            <button class="btn btn-ghost" disabled="@(!status.Running)" @onclick="Stop">Stop</button>
+        </div>
+    </section>
+
+    @if (notices.Count > 0)
+    {
+        <section class="notice">
+            <div class="notice-head">
+                <strong>@(notices.Count == 1 ? "New replay saved" : $"{notices.Count} new replays saved")</strong>
+                <button class="btn btn-ghost btn-sm" @onclick="Dismiss">Dismiss</button>
+            </div>
+            <ul>
+                @foreach (var notice in notices)
+                {
+                    <li class="@(notice.Id == flashId ? "fresh" : "")">
+                        <span>@notice.At.ToLocalTime().ToString("h:mm tt")</span>@Display(notice.Name)
+                    </li>
+                }
+            </ul>
+        </section>
+    }
+    else
+    {
+        <p class="muted watch-hint">New replays show up here while the watcher is running.</p>
+    }
+}
+
+@code {
+    readonly CancellationTokenSource lifetime = new();
+    readonly List<ReplayNotice> notices = [];
+    WatcherStatus? status;
+    string? error;
+    bool busy;
+    long lastId;
+    long flashId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Load();
+        var existing = await Http.GetFromJsonAsync<List<ReplayNotice>>("api/activity?after=0") ?? [];
+        if (existing.Count > 0)
+        {
+            lastId = existing.Max(notice => notice.Id);
+            notices.AddRange(existing.OrderByDescending(notice => notice.Id));
+        }
+
+        _ = WatchForSaves(lifetime.Token);
+    }
+
+    async Task WatchForSaves(CancellationToken token)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                var news = await Http.GetFromJsonAsync<List<ReplayNotice>>($"api/activity?after={lastId}", token) ?? [];
+                if (news.Count == 0)
+                    continue;
+
+                lastId = news.Max(notice => notice.Id);
+                flashId = lastId;
+                notices.InsertRange(0, news.OrderByDescending(notice => notice.Id));
+                if (!token.IsCancellationRequested)
+                    await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    async Task Load()
+    {
+        error = null;
+        try
+        {
+            status = await Http.GetFromJsonAsync<WatcherStatus>("api/watcher");
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    void Dismiss()
+    {
+        notices.Clear();
+        flashId = 0;
+    }
+
+    async Task Browse()
+    {
+        busy = true;
+        await Send("api/watcher/browse");
+        busy = false;
+    }
+
+    async Task Start()
+    {
+        await Send("api/watcher/start");
+    }
+
+    async Task Stop()
+    {
+        await Send("api/watcher/stop");
+    }
+
+    async Task Send(string path)
+    {
+        error = null;
+        try
+        {
+            var response = await Http.PostAsync(path, null);
+            response.EnsureSuccessStatusCode();
+            status = await response.Content.ReadFromJsonAsync<WatcherStatus>();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    static string Display(string name) =>
+        name.EndsWith(".replay", StringComparison.OrdinalIgnoreCase) ? name[..^".replay".Length] : name;
+
+    public void Dispose() => lifetime.Cancel();
+}

@@ -1,0 +1,125 @@
+@page "/upload"
+@using RLCoach.Frontend.Models
+@inject HttpClient Http
+
+<PageTitle>Upload</PageTitle>
+
+<div class="page-head">
+    <h1>Upload</h1>
+</div>
+
+<p class="muted">Add one or more .replay files. They are stored in the BailScale database.</p>
+
+@if (!string.IsNullOrEmpty(error))
+{
+    <p class="text-danger">@error</p>
+}
+
+<label class="drop-zone">
+    <InputFile OnChange="Chosen" multiple accept=".replay" />
+    <span class="drop-title">@(busy ? "Saving replays..." : "Drop .replay files here")</span>
+    <span class="muted">or click to choose as many as you want</span>
+</label>
+
+@if (saved.Count > 0)
+{
+    <p class="saved-note">Saved @saved.Count @(saved.Count == 1 ? "replay" : "replays")</p>
+    <ul class="upload-list">
+        @foreach (var replay in saved)
+        {
+            <li>@replay.Name</li>
+        }
+    </ul>
+}
+
+@if (skipped.Count > 0)
+{
+    <p class="muted">Already stored</p>
+    <ul class="upload-list">
+        @foreach (var name in skipped)
+        {
+            <li>@name</li>
+        }
+    </ul>
+}
+
+@if (rejected.Count > 0)
+{
+    <p class="text-danger">Not saved</p>
+    <ul class="upload-list">
+        @foreach (var item in rejected)
+        {
+            <li>@item</li>
+        }
+    </ul>
+}
+
+@code {
+    const long MaxBytes = 64L * 1024 * 1024;
+    List<StoredReplay> saved = [];
+    List<string> skipped = [];
+    List<string> rejected = [];
+    string? error;
+    bool busy;
+
+    async Task Chosen(InputFileChangeEventArgs change)
+    {
+        if (busy)
+            return;
+
+        busy = true;
+        error = null;
+        saved = [];
+        skipped = [];
+        rejected = [];
+        var streams = new List<MemoryStream>();
+        try
+        {
+            using var content = new MultipartFormDataContent();
+            foreach (var file in change.GetMultipleFiles(100))
+            {
+                if (!file.Name.EndsWith(".replay", StringComparison.OrdinalIgnoreCase))
+                {
+                    rejected.Add(file.Name + " is not a .replay file");
+                    continue;
+                }
+
+                var memory = new MemoryStream();
+                await using var read = file.OpenReadStream(MaxBytes);
+                await read.CopyToAsync(memory);
+                memory.Position = 0;
+                streams.Add(memory);
+                content.Add(new StreamContent(memory), "files", file.Name);
+            }
+
+            if (streams.Count == 0)
+            {
+                if (rejected.Count == 0)
+                    error = "Choose a .replay file.";
+                return;
+            }
+
+            var response = await Http.PostAsync("api/replays/upload", content);
+            if (!response.IsSuccessStatusCode)
+            {
+                error = "Could not upload those replays.";
+                return;
+            }
+
+            var result = await response.Content.ReadFromJsonAsync<UploadResponse>();
+            saved = result?.Saved ?? [];
+            skipped = result?.Skipped ?? [];
+            rejected.AddRange(result?.Rejected ?? []);
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            foreach (var stream in streams)
+                await stream.DisposeAsync();
+            busy = false;
+        }
+    }
+}

@@ -1,0 +1,382 @@
+@using System.Globalization
+@using RLCoach.Frontend.Models
+
+@if (Section == "Positioning")
+{
+    <h3 class="replay-section-title">Players overview</h3>
+    <p class="hint">Defensive third, midfield, and attacking third are the player’s own side of the field. The half row is own half and their half.</p>
+    <div class="replay-table-wrap">
+        <table class="table data-table replay-stat-table">
+            <thead>
+                <tr>
+                    <th></th>
+                    <th>Def. 1/3</th>
+                    <th>Neut. 1/3</th>
+                    <th>Off. 1/3</th>
+                    <th>Def. 1/2</th>
+                    <th>Off. 1/2</th>
+                    <th>Behind ball</th>
+                    <th>In front</th>
+                    <th>Avg dist</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var player in Report.Players.OrderBy(player => player.Team).ThenBy(player => player.Name))
+                {
+                    var zones = Zones(player);
+                    <tr>
+                        <td class="name @(player.Team == 0 ? "blue" : "orange")">@player.Name</td>
+                        <td class="num">@Pct(zones.OwnThird)</td>
+                        <td class="num">@Pct(zones.Mid)</td>
+                        <td class="num">@Pct(zones.OppThird)</td>
+                        <td class="num">@Pct(zones.OwnHalf)</td>
+                        <td class="num">@Pct(zones.OppHalf)</td>
+                        <td class="num">@Show("behindBall", player)</td>
+                        <td class="num">@Show("inFront", player)</td>
+                        <td class="num">@Show("ballDistance", player)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
+else if (Section == "Heatmaps")
+{
+    <h2>Positioning heatmaps</h2>
+    <p class="hint">The top row is time in your own third, midfield, and their third. The bottom row is your half and their half. Red is light traffic. Orange and yellow are where the car spent the most time.</p>
+    <div class="heat-columns">
+        <div>
+            @foreach (var player in Team(0))
+            {
+                <article class="heat-card blue">
+                    <h3>@player.Name</h3>
+                    @{
+                        var zones = Zones(player);
+                    }
+                    <div class="pos-row">
+                        <div class="pos-cell"><div class="pos-fill" style="@Fill(zones.OwnThird)"></div><span>@Pct(zones.OwnThird)</span></div>
+                        <div class="pos-cell"><div class="pos-fill" style="@Fill(zones.Mid)"></div><span>@Pct(zones.Mid)</span></div>
+                        <div class="pos-cell"><div class="pos-fill" style="@Fill(zones.OppThird)"></div><span>@Pct(zones.OppThird)</span></div>
+                    </div>
+                    <div class="pos-row">
+                        <div class="pos-cell"><div class="pos-fill" style="@Fill(zones.OwnHalf)"></div><span>@Pct(zones.OwnHalf)</span></div>
+                        <div class="pos-cell"><div class="pos-fill" style="@Fill(zones.OppHalf)"></div><span>@Pct(zones.OppHalf)</span></div>
+                    </div>
+                    @HeatSvg(player)
+                </article>
+            }
+        </div>
+        <div>
+            @foreach (var player in Team(1))
+            {
+                <article class="heat-card orange">
+                    <h3>@player.Name</h3>
+                    @{
+                        var zones = Zones(player);
+                    }
+                    <div class="pos-row">
+                        <div class="pos-cell"><div class="pos-fill" style="@Fill(zones.OwnThird)"></div><span>@Pct(zones.OwnThird)</span></div>
+                        <div class="pos-cell"><div class="pos-fill" style="@Fill(zones.Mid)"></div><span>@Pct(zones.Mid)</span></div>
+                        <div class="pos-cell"><div class="pos-fill" style="@Fill(zones.OppThird)"></div><span>@Pct(zones.OppThird)</span></div>
+                    </div>
+                    <div class="pos-row">
+                        <div class="pos-cell"><div class="pos-fill" style="@Fill(zones.OwnHalf)"></div><span>@Pct(zones.OwnHalf)</span></div>
+                        <div class="pos-cell"><div class="pos-fill" style="@Fill(zones.OppHalf)"></div><span>@Pct(zones.OppHalf)</span></div>
+                    </div>
+                    @HeatSvg(player)
+                </article>
+            }
+        </div>
+    </div>
+}
+else if (Section == "Boost pads")
+{
+    <h2>Boost pickup maps</h2>
+    <p class="hint">Each mark is a boost pad that player picked up. Larger marks were collected more often.</p>
+    <div class="heat-columns">
+        <div>
+            @foreach (var player in Team(0))
+            {
+                <article class="heat-card blue">
+                    <h3>@player.Name</h3>
+                    @PadSvg(player)
+                </article>
+            }
+        </div>
+        <div>
+            @foreach (var player in Team(1))
+            {
+                <article class="heat-card orange">
+                    <h3>@player.Name</h3>
+                    @PadSvg(player)
+                </article>
+            }
+        </div>
+    </div>
+}
+else if (Section == "Goals")
+{
+    <h2>Shots</h2>
+    <p class="hint">Filled marks are goals. Open marks missed. Bigger marks were more likely to score. Blue attacks the top of the field.</p>
+    <svg class="pitch" viewBox="0 0 410 512">
+        <rect x="8" y="8" width="394" height="496" class="pitch-grass" />
+        <line x1="8" y1="256" x2="402" y2="256" class="pitch-line" />
+        <circle cx="205" cy="256" r="46" class="pitch-line" fill="none" />
+        <rect x="@N(Fx(-893))" y="8" width="@N(Fx(893) - Fx(-893))" height="18" class="pitch-goal blue-goal" />
+        <rect x="@N(Fx(-893))" y="486" width="@N(Fx(893) - Fx(-893))" height="18" class="pitch-goal orange-goal" />
+        @foreach (var shot in Report.Shots)
+        {
+            var radius = (shot.Goal ? 8 : 4) + shot.ExpectedGoals * 10;
+            <circle cx="@N(Fx(shot.X))" cy="@N(Fy(shot.Y))" r="@N(radius)"
+                    fill="@(shot.Goal ? TeamColor(shot.Player) : "none")"
+                    stroke="@TeamColor(shot.Player)" stroke-width="1.5">
+                <title>@shot.Player @shot.ExpectedGoals.ToString("0.00") xG @(shot.Goal ? "goal" : "miss")</title>
+            </circle>
+        }
+    </svg>
+}
+else if (Section == "Timeline")
+{
+    <h2>Timeline</h2>
+    <p class="hint">The line is how full the boost tank was. A large dot is a goal, a small dot an assist, and a square a demo.</p>
+    @if (Game is null)
+    {
+        <p class="muted">No timeline for this replay.</p>
+    }
+    else
+    {
+        @foreach (var player in Game.Players)
+        {
+            var samples = Report.Samples.Where(sample => sample.GameId == Game.Id && Same(sample.Player, player.Name)).OrderBy(sample => sample.Time).ToList();
+            <div class="tl-row">
+                <span>@player.Name</span>
+                <svg viewBox="0 0 720 32">
+                    <line x1="8" y1="20" x2="710" y2="20" class="radar-ring" />
+                    @if (samples.Count > 1 && Game.Duration > 0)
+                    {
+                        <polyline points="@SampleLine(samples, Game.Duration)" fill="none" stroke="@TeamColor(player.Name)" stroke-width="1.4" />
+                    }
+                    @foreach (var mark in Report.Marks.Where(mark => mark.GameId == Game.Id && Same(mark.Player, player.Name)))
+                    {
+                        var x = 8 + (Game.Duration <= 0 ? 0 : Math.Clamp(mark.Time / Game.Duration, 0, 1) * 700);
+                        @if (mark.Kind == "demo")
+                        {
+                            <rect x="@N(x - 4)" y="12" width="8" height="8" fill="@BoostColor(mark.Boost)" />
+                        }
+                        else
+                        {
+                            <circle cx="@N(x)" cy="20" r="@(mark.Kind == "goal" ? "6" : "3.5")" fill="@BoostColor(mark.Boost)" />
+                        }
+                    }
+                </svg>
+            </div>
+        }
+    }
+}
+else if (Section == "Movement")
+{
+    <h2>Movement</h2>
+    <div class="bar-list">
+        @foreach (var player in Report.Players.OrderBy(player => player.Team).ThenBy(player => player.Name))
+        {
+            <div class="bar-row">
+                <span>@player.Name</span>
+                <span>@Show("distance", player) traveled</span>
+                <span>@Show("averageSpeed", player) speed</span>
+                <span>@StatText.PercentOfMax(Value(player, "averageSpeed")) of max</span>
+                <span>@Show("supersonic", player) at supersonic</span>
+            </div>
+        }
+    </div>
+}
+else if (Section == "Passes")
+{
+    <h2>Passes and giveaways</h2>
+    <p class="hint">Green lines are passes. Orange lines are giveaways. Thicker lines happened more often.</p>
+    <svg class="network" viewBox="0 0 460 360">
+        @foreach (var edge in Report.Passes.Concat(Report.Giveaways))
+        {
+            int fromIndex = Names.FindIndex(name => Same(name, edge.From));
+            int toIndex = Names.FindIndex(name => Same(name, edge.To));
+            if (fromIndex < 0 || toIndex < 0)
+                continue;
+            var from = Node(fromIndex, Names.Count);
+            var to = Node(toIndex, Names.Count);
+            <line x1="@N(from.X)" y1="@N(from.Y)" x2="@N(to.X)" y2="@N(to.Y)"
+                  stroke="@(edge.Pass ? "#3dcc84" : "#e07a3a")" stroke-width="@N(Math.Min(8, 1 + edge.Count))" />
+        }
+        @for (int i = 0; i < Names.Count; i++)
+        {
+            var spot = Node(i, Names.Count);
+            <circle cx="@N(spot.X)" cy="@N(spot.Y)" r="16" fill="@TeamColor(Names[i])" />
+        }
+    </svg>
+    <div class="heat-name-row">
+        @foreach (var name in Names)
+        {
+            <span style="@($"color:{TeamColor(name)}")">@name</span>
+        }
+    </div>
+}
+
+@code {
+    [Parameter] public AnalysisReport Report { get; set; } = new();
+    [Parameter] public string Section { get; set; } = "Heatmaps";
+
+    AnalysisGame? Game => Report.Games.FirstOrDefault();
+    List<string> Names => Report.Players.Select(player => player.Name).ToList();
+
+    IEnumerable<AnalysisPlayer> Team(int team) =>
+        Report.Players.Where(player => player.Team == team).OrderBy(player => player.Name);
+
+    RenderFragment HeatSvg(AnalysisPlayer player) => @<svg class="pitch mini-pitch" viewBox="0 0 410 512">
+        <rect x="8" y="8" width="394" height="496" class="pitch-grass" />
+        @foreach (var cell in Cells(player))
+        {
+            <rect x="@cell.X" y="@cell.Y" width="@cell.W" height="@cell.H" fill="@cell.Color" opacity="@cell.Opacity" />
+        }
+        <line x1="8" y1="256" x2="402" y2="256" class="pitch-line" />
+        <circle cx="205" cy="256" r="46" class="pitch-line" fill="none" />
+        <rect x="@N(Fx(-893))" y="8" width="@N(Fx(893) - Fx(-893))" height="18" class="pitch-goal blue-goal" />
+        <rect x="@N(Fx(-893))" y="486" width="@N(Fx(893) - Fx(-893))" height="18" class="pitch-goal orange-goal" />
+    </svg>;
+
+    RenderFragment PadSvg(AnalysisPlayer player) => @<svg class="pitch mini-pitch" viewBox="0 0 410 512">
+        <rect x="8" y="8" width="394" height="496" class="pitch-grass" />
+        @foreach (var route in Report.Routes.Where(route => Same(route.Player, player.Name)))
+        {
+            <line x1="@N(Fx(route.X1))" y1="@N(Fy(route.Y1))" x2="@N(Fx(route.X2))" y2="@N(Fy(route.Y2))"
+                  stroke="@TeamColor(player.Name)" stroke-width="@N(Math.Min(6, 0.6 + route.Count * 0.35))" opacity="0.7" />
+        }
+        @foreach (var pad in Report.Pads.Where(pad => Same(pad.Player, player.Name)))
+        {
+            <circle cx="@N(Fx(pad.X))" cy="@N(Fy(pad.Y))" r="@N((pad.Big ? 6 : 3) + Math.Min(8, pad.Count))" fill="@TeamColor(player.Name)" />
+        }
+        <line x1="8" y1="256" x2="402" y2="256" class="pitch-line" />
+        <circle cx="205" cy="256" r="46" class="pitch-line" fill="none" />
+        <rect x="@N(Fx(-893))" y="8" width="@N(Fx(893) - Fx(-893))" height="18" class="pitch-goal blue-goal" />
+        <rect x="@N(Fx(-893))" y="486" width="@N(Fx(893) - Fx(-893))" height="18" class="pitch-goal orange-goal" />
+    </svg>;
+
+    IEnumerable<(string X, string Y, string W, string H, string Color, string Opacity)> Cells(AnalysisPlayer player)
+    {
+        int w = Report.HeatWidth;
+        int h = Report.HeatHeight;
+        int max = player.HeatMax;
+        if (w == 0 || h == 0 || max == 0)
+            yield break;
+        for (int i = 0; i < player.Heat.Length && i < w * h; i++)
+        {
+            if (player.Heat[i] == 0)
+                continue;
+            int col = i % w;
+            int row = h - 1 - i / w;
+            double heat = Math.Pow(player.Heat[i] / (double)max, 0.55);
+            yield return (
+                N(col * 410.0 / w),
+                N(row * 512.0 / h),
+                N(410.0 / w),
+                N(512.0 / h),
+                Trail(heat),
+                N(0.35 + 0.6 * heat));
+        }
+    }
+
+    (double OwnThird, double Mid, double OppThird, double OwnHalf, double OppHalf) Zones(AnalysisPlayer player)
+    {
+        int w = Report.HeatWidth;
+        int h = Report.HeatHeight;
+        if (w == 0 || h == 0)
+            return (0, 0, 0, 0, 0);
+        double ownThird = 0, mid = 0, oppThird = 0, ownHalf = 0, oppHalf = 0, total = 0;
+        for (int i = 0; i < player.Heat.Length && i < w * h; i++)
+        {
+            int count = player.Heat[i];
+            if (count == 0)
+                continue;
+            double y = -5120 + (i / w + 0.5) / h * 10240;
+            double forward = player.Team == 0 ? y : -y;
+            total += count;
+            if (forward < -1707)
+                ownThird += count;
+            else if (forward > 1707)
+                oppThird += count;
+            else
+                mid += count;
+            if (forward < 0)
+                ownHalf += count;
+            else
+                oppHalf += count;
+        }
+
+        if (total <= 0)
+            return (0, 0, 0, 0, 0);
+        return (ownThird / total, mid / total, oppThird / total, ownHalf / total, oppHalf / total);
+    }
+
+    string TeamColor(string name)
+    {
+        var team = Report.Players.FirstOrDefault(player => Same(player.Name, name))?.Team ?? 0;
+        return team == 0 ? "#4aa3ff" : "#e07a3a";
+    }
+
+    double Value(AnalysisPlayer player, string key) =>
+        player.Compares.FirstOrDefault(item => item.Key == key)?.Value ?? 0;
+
+    string Show(string key, AnalysisPlayer player) =>
+        StatText.TryFormat(key, Value(player, key), out var text) ? text : Value(player, key).ToString("0.##");
+
+    static string Fill(double share) => "height:" + N(share * 100) + "%";
+    static string Pct(double share) => (share * 100).ToString("0.00") + "%";
+
+    static string SampleLine(List<AnalysisSample> samples, double duration) =>
+        string.Join(" ", samples.Select(sample =>
+        {
+            double x = 8 + Math.Clamp(sample.Time / duration, 0, 1) * 700;
+            double y = 20 - Math.Clamp(sample.Boost, 0, 100) / 100 * 14;
+            return N(x) + "," + N(y);
+        }));
+
+    static string BoostColor(double boost) => boost >= 70 ? "#3dcc84" : boost >= 30 ? "#e6c200" : "#ff5c5c";
+
+    static (double X, double Y) Node(int index, int count)
+    {
+        if (count <= 0)
+            return (230, 170);
+        double angle = -Math.PI / 2 + index * Math.PI * 2 / count;
+        return (230 + Math.Cos(angle) * 120, 170 + Math.Sin(angle) * 110);
+    }
+
+    static string Trail(double heat)
+    {
+        heat = Math.Clamp(heat, 0, 1);
+        (int R, int G, int B) from, to;
+        double span;
+        if (heat < 0.45)
+        {
+            from = (127, 29, 29);
+            to = (220, 38, 38);
+            span = heat / 0.45;
+        }
+        else if (heat < 0.75)
+        {
+            from = (220, 38, 38);
+            to = (249, 115, 22);
+            span = (heat - 0.45) / 0.3;
+        }
+        else
+        {
+            from = (249, 115, 22);
+            to = (254, 240, 138);
+            span = (heat - 0.75) / 0.25;
+        }
+
+        int Mix(int start, int end) => (int)Math.Round(start + (end - start) * span);
+        return $"#{Mix(from.R, to.R):X2}{Mix(from.G, to.G):X2}{Mix(from.B, to.B):X2}";
+    }
+
+    static double Fx(double x) => (x + 4096) / 8192 * 410;
+    static double Fy(double y) => (5120 - y) / 10240 * 512;
+    static string N(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+    static bool Same(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+}

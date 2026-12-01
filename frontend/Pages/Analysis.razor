@@ -1,0 +1,662 @@
+@page "/analysis"
+@page "/analysis/replay/{ReplayId:long}"
+@page "/analysis/group/{GroupId:long}"
+@using System.Globalization
+@using System.Text.Json
+@inject HttpClient Http
+@inject IJSRuntime Js
+@inject NavigationManager Nav
+
+@if (ReplayId == 0 && GroupId == 0)
+{
+    <div class="page-head">
+        <h1>Analysis</h1>
+    </div>
+    <p class="hint">Click a replay, or a group made on the Replays page.</p>
+    <div class="analysis-pick">
+        <div class="mode-row">
+            <button class="btn btn-sm @(mode == "replays" ? "btn-info" : "btn-outline-light")" @onclick='() => mode = "replays"'>Replays</button>
+            <button class="btn btn-sm @(mode == "group" ? "btn-info" : "btn-outline-light")" @onclick='() => mode = "group"'>Groups</button>
+        </div>
+
+        @if (mode == "group")
+        {
+            <div class="group-picks">
+                @foreach (var folder in library?.Folders ?? [])
+                {
+                    <button type="button" @onclick="() => OpenGroup(folder.Id)">@folder.Name</button>
+                }
+            </div>
+            @if (library?.Folders.Count is null or 0)
+            {
+                <p class="hint">No groups yet. Create one from Replays.</p>
+            }
+        }
+        else
+        {
+            <div class="replay-picks">
+                @foreach (var replay in library?.Replays ?? [])
+                {
+                    <button type="button" @onclick="() => OpenReplay(replay.Id)">
+                        <span class="replay-name">@replay.Name</span>
+                        <span class="replay-meta">
+                            <span class="muted">@replay.SavedAt.ToLocalTime().ToString("MMM d")</span>
+                            <span class="band-blue">@replay.BlueScore</span>
+                            <span class="muted">–</span>
+                            <span class="band-orange">@replay.OrangeScore</span>
+                        </span>
+                    </button>
+                }
+            </div>
+        }
+    </div>
+    @if (!string.IsNullOrEmpty(error))
+    {
+        <p class="analysis-error">@error</p>
+    }
+}
+else
+{
+    <button class="bc-btn back-link" @onclick='() => Nav.NavigateTo("/analysis")'>Analysis</button>
+    <div class="page-head">
+        <div>
+            <h1>@Heading</h1>
+            @if (!string.IsNullOrEmpty(Subtitle))
+            {
+                <p class="hint analysis-sub">@Subtitle</p>
+            }
+            @if (!string.IsNullOrEmpty(SweepNote))
+            {
+                <p class="hint analysis-sub">@SweepNote</p>
+            }
+        </div>
+        @if (report is not null)
+        {
+            <button class="btn btn-sm btn-outline-light" @onclick="Export">Export JSON</button>
+        }
+    </div>
+    @if (busy && report is null)
+    {
+        <p class="analysis-wait">Reading replays...</p>
+    }
+    @if (!string.IsNullOrEmpty(error))
+    {
+        <p class="analysis-error">@error</p>
+    }
+    @if (report?.Failures.Count > 0)
+    {
+        @foreach (var failure in report.Failures)
+        {
+            <p class="analysis-error">@failure</p>
+        }
+    }
+}
+
+@if (ReplayId > 0 || GroupId > 0)
+{
+@if (report is not null && report.Players.Count > 0)
+{
+    <div class="player-picks">
+        @foreach (var player in Ranked)
+        {
+            <button type="button" class="player-chip @(shown.Contains(player.Name) ? "on" : null)" @onclick="() => TogglePlayer(player.Name)">
+                <span class="swatch" style="@($"background:{Color(player.Name)}")"></span>
+                @player.Name
+            </button>
+        }
+    </div>
+
+    @if (!Shown.Any())
+    {
+        <p class="hint">Select a player to see the charts.</p>
+    }
+    else
+    {
+        <div class="score-legend">
+            <span class="band-blue">100+ exceptional</span>
+            <span class="band-green">80–100 excellent</span>
+            <span class="band-yellow">60–79 above average</span>
+            <span class="band-orange">40–59 below average</span>
+            <span class="band-red">below 40 poor</span>
+            <span class="muted">60 is the match average. Scores are not capped.</span>
+        </div>
+        <div class="score-row">
+            @foreach (var player in Shown)
+            {
+                <div class="score-card @Band(player.Score)">
+                    <div class="score-num">@player.Score.ToString("0.0")</div>
+                    <div>@player.Name</div>
+                    <div class="muted">@Record(player)</div>
+                </div>
+            }
+        </div>
+        <div class="chart-grid">
+            <svg class="radar" viewBox="0 0 360 340">
+                @for (int ring = 1; ring <= 4; ring++)
+                {
+                    <polygon points="@Ring(ring / 4.0)" class="radar-ring" />
+                }
+                @for (int i = 0; i < RadarGroups.Length; i++)
+                {
+                    var end = Point(i, 1);
+                    <line x1="180" y1="170" x2="@N(end.X)" y2="@N(end.Y)" class="radar-ring" />
+                    @Label(RadarLabels[i], N(end.X), N(end.Y - 8), "middle")
+                }
+                @foreach (var player in Shown)
+                {
+                    <polygon class="radar-player" points="@Radar(player)" fill="@Color(player.Name)" stroke="@Color(player.Name)" />
+                }
+            </svg>
+            <div>
+                <h2>Outliers</h2>
+                <p class="hint">A stat is an outlier when it sits at least 1.5 standard deviations from the group.</p>
+                @if (!Outliers.Any())
+                {
+                    <p class="muted">None in the current selection.</p>
+                }
+                <ul class="outlier-list">
+                    @foreach (var item in Outliers)
+                    {
+                        <li><strong>@item.Player</strong> @item.Compare.Label <span class="muted">@item.Compare.Z.ToString("+0.00;-0.00")</span></li>
+                    }
+                </ul>
+            </div>
+        </div>
+        <div class="stat-scroll">
+            <table class="stat-table analysis-stats">
+                <thead>
+                    <tr>
+                        <th>Stat</th>
+                        <th>Average</th>
+                        @foreach (var player in Shown)
+                        {
+                            <th>@player.Name</th>
+                        }
+                    </tr>
+                </thead>
+                <tbody>
+                    @{ PrepareGroups(); }
+                    @foreach (var row in Catalog)
+                    {
+                        if (GroupChanged(row))
+                        {
+                            <tr class="group-row"><td colspan="@(2 + shown.Count)">@row.Group</td></tr>
+                        }
+                        <tr>
+                            <td>@row.Label</td>
+                            <td>@ShowStat(row.Key, row.Average)</td>
+                            @foreach (var player in Shown)
+                            {
+                                var cell = player.Compares.First(item => item.Key == row.Key);
+                                <td class="@(cell.Outlier ? "outlier" : null)">@ShowStat(row.Key, cell.Value)</td>
+                            }
+                        </tr>
+                        @if (row.Key == "averageSpeed")
+                        {
+                            <tr>
+                                <td>% of max speed</td>
+                                <td>@StatText.PercentOfMax(row.Average)</td>
+                                @foreach (var player in Shown)
+                                {
+                                    var speed = player.Compares.First(item => item.Key == "averageSpeed");
+                                    <td class="@(speed.Outlier ? "outlier" : null)">@StatText.PercentOfMax(speed.Value)</td>
+                                }
+                            </tr>
+                        }
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+}
+}
+
+@code {
+    [Parameter] public long ReplayId { get; set; }
+    [Parameter] public long GroupId { get; set; }
+    static readonly string[] Tabs = ["Overview", "Goals", "Timeline", "Interactions", "Boost", "Movement", "Series"];
+    static readonly string[] RadarGroups = ["Offense", "Speed", "Boost", "Ball Control", "Challenges", "Positioning"];
+    static readonly string[] RadarLabels = ["Offense", "Speed", "Boost", "Control", "Challenges", "Position"];
+    static readonly string[] Palette = ["#4aa3ff", "#e07a3a", "#3dcc84", "#e6c200", "#c084fc", "#22d3ee", "#fb7185", "#a3e635", "#fbbf24", "#f472b6"];
+
+    ReplayLibrary? library;
+    AnalysisReport? report;
+    string mode = "replays";
+    string activeKey = "";
+    long timelineId;
+    string seriesStat = "goals";
+    string scatterX = "goals";
+    string scatterY = "assists";
+    string error = "";
+    bool busy;
+    int analysisTicket;
+    CancellationTokenSource? analysisRun;
+    readonly HashSet<string> shown = new(StringComparer.OrdinalIgnoreCase);
+
+    string Heading =>
+        GroupId > 0
+            ? library?.Folders.FirstOrDefault(folder => folder.Id == GroupId)?.Name ?? "Group"
+            : library?.Replays.FirstOrDefault(replay => replay.Id == ReplayId)?.Name
+                ?? report?.Games.FirstOrDefault()?.Name
+                ?? "Replay";
+
+    string Subtitle
+    {
+        get
+        {
+            if (report is null)
+                return "";
+            if (GroupId > 0)
+                return report.Games.Count == 1 ? "1 game" : report.Games.Count + " games";
+            var game = report.Games.FirstOrDefault();
+            if (game is null)
+                return "";
+            var parts = new List<string> { game.BlueScore + "–" + game.OrangeScore };
+            if (!string.IsNullOrWhiteSpace(game.Map))
+                parts.Add(game.Map);
+            if (game.Duration > 0)
+                parts.Add(FormatTime(game.Duration));
+            return string.Join(" · ", parts);
+        }
+    }
+
+    string SweepNote
+    {
+        get
+        {
+            if (report is null || report.Games.Count < 2 || report.Players.Count == 0)
+                return "";
+            if (report.Games.Any(game => game.BlueScore == game.OrangeScore))
+                return "";
+
+            var winners = report.Players.Where(player => player.Games > 0 && player.Wins == player.Games).Select(player => player.Name).ToList();
+            var losers = report.Players.Where(player => player.Games > 0 && player.Wins == 0).Select(player => player.Name).ToList();
+            if (winners.Count == 0 || losers.Count == 0 || winners.Count + losers.Count != report.Players.Count)
+                return "";
+
+            return "Sweep. " + JoinNames(winners) + " won every game they played. " + JoinNames(losers) + " did not win a game.";
+        }
+    }
+
+    static string JoinNames(List<string> names)
+    {
+        if (names.Count <= 1)
+            return names.FirstOrDefault() ?? "";
+        if (names.Count == 2)
+            return names[0] + " and " + names[1];
+        return string.Join(", ", names.Take(names.Count - 1)) + ", and " + names[^1];
+    }
+
+    string lastGroup = "";
+
+    void PrepareGroups() => lastGroup = "";
+
+    bool GroupChanged(AnalysisCompare row)
+    {
+        if (row.Group == lastGroup)
+            return false;
+        lastGroup = row.Group;
+        return true;
+    }
+
+    static string Record(AnalysisPlayer player) =>
+        player.Games <= 1 ? (player.Wins > 0 ? "Win" : "Loss") : player.Wins + " / " + player.Games + " wins";
+
+    static string Short(string name) => name.Length <= 18 ? name : name[..17] + "…";
+
+    string ShotColor(AnalysisShot shot)
+    {
+        var team = report?.Games.FirstOrDefault(game => game.Id == shot.GameId)
+            ?.Players.FirstOrDefault(player => Same(player.Name, shot.Player))?.Team;
+        return team == 0 ? "#4aa3ff" : team == 1 ? "#e07a3a" : Color(shot.Player);
+    }
+
+    IEnumerable<AnalysisPlayer> Ranked => report is null ? [] : report.Players.OrderByDescending(player => player.Score);
+    IEnumerable<AnalysisPlayer> Shown => Ranked.Where(player => shown.Contains(player.Name));
+    IEnumerable<string> VisibleTabs => (report?.Games.Count ?? 0) < 2 ? Tabs.Where(name => name != "Series") : Tabs;
+    IEnumerable<AnalysisCompare> Catalog => report?.Players.FirstOrDefault()?.Compares ?? [];
+    IEnumerable<AnalysisShot> ShownShots => report?.Shots.Where(shot => shown.Contains(shot.Player)) ?? [];
+    AnalysisGame? TimelineGame => report?.Games.FirstOrDefault(game => game.Id == timelineId) ?? report?.Games.FirstOrDefault();
+
+    IEnumerable<(string Player, AnalysisCompare Compare)> Outliers =>
+        Shown.SelectMany(player => player.Compares.Where(item => item.Outlier).Select(item => (Player: player.Name, Compare: item)))
+            .OrderByDescending(item => Math.Abs(item.Compare.Z));
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (library is null)
+        {
+            try
+            {
+                library = await Http.GetFromJsonAsync<ReplayLibrary>("api/replays");
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+            }
+        }
+
+        if (ReplayId > 0)
+        {
+            if (activeKey == "replay:" + ReplayId)
+                return;
+            activeKey = "replay:" + ReplayId;
+            report = null;
+            await Analyze();
+            return;
+        }
+
+        if (GroupId > 0)
+        {
+            if (activeKey == "group:" + GroupId)
+                return;
+            activeKey = "group:" + GroupId;
+            report = null;
+            await Analyze();
+            return;
+        }
+
+        activeKey = "";
+        analysisRun?.Cancel();
+        report = null;
+        busy = false;
+    }
+
+    void OpenReplay(long id) => Nav.NavigateTo("/analysis/replay/" + id);
+
+    void OpenGroup(long id) => Nav.NavigateTo("/analysis/group/" + id);
+
+    void TogglePlayer(string name)
+    {
+        if (!shown.Add(name))
+            shown.Remove(name);
+    }
+
+    async Task Analyze()
+    {
+        analysisRun?.Cancel();
+        var run = new CancellationTokenSource();
+        analysisRun = run;
+        var mine = ++analysisTicket;
+        error = "";
+        busy = true;
+        try
+        {
+            object payload = GroupId > 0
+                ? new { folderId = GroupId }
+                : new { replayIds = new[] { ReplayId } };
+            var response = await Http.PostAsJsonAsync("api/analysis", payload, run.Token);
+            if (mine != analysisTicket)
+                return;
+            if (!response.IsSuccessStatusCode)
+            {
+                var problem = await response.Content.ReadFromJsonAsync<ProblemText>(run.Token);
+                error = string.IsNullOrWhiteSpace(problem?.Message) ? "The analysis could not be built." : problem.Message;
+                return;
+            }
+
+            report = await response.Content.ReadFromJsonAsync<AnalysisReport>(run.Token);
+            if (mine != analysisTicket)
+                return;
+            shown.Clear();
+            timelineId = report?.Games.FirstOrDefault()?.Id ?? 0;
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (Exception ex)
+        {
+            if (mine == analysisTicket)
+                error = ex.Message;
+        }
+        finally
+        {
+            if (mine == analysisTicket)
+                busy = false;
+        }
+    }
+
+    async Task Export()
+    {
+        if (report is null)
+            return;
+        var json = JsonSerializer.Serialize(report, new JsonSerializerOptions { WriteIndented = true });
+        await Js.InvokeVoidAsync("bailscaleDownload", "analysis.json", json);
+    }
+
+    static string Band(double score) => score >= 100 ? "band-blue" : score >= 80 ? "band-green" : score >= 60 ? "band-yellow" : score >= 40 ? "band-orange" : "band-red";
+
+    string Color(string name)
+    {
+        int index = Math.Abs(StringComparer.OrdinalIgnoreCase.GetHashCode(name)) % Palette.Length;
+        return Palette[index];
+    }
+
+    static bool Same(string left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+
+    double Value(AnalysisPlayer player, string key) =>
+        player.Compares.FirstOrDefault(item => item.Key == key)?.Value ?? 0;
+
+    static string ShowStat(string key, double value) =>
+        StatText.TryFormat(key, value, out var text) ? text : value.ToString("0.##");
+
+    double MaxStat(string key) => Shown.Select(player => Value(player, key)).DefaultIfEmpty(1).Max();
+
+    static string Bar(double value, double max)
+    {
+        double width = max <= 0 ? 0 : Math.Clamp(value / max * 100, 0, 100);
+        return "width:" + width.ToString("0.#", CultureInfo.InvariantCulture) + "%";
+    }
+
+    static string N(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    RenderFragment Label(string content, string x, string y, string anchor = "start") => builder =>
+    {
+        builder.OpenElement(0, "text");
+        builder.AddAttribute(1, "x", x);
+        builder.AddAttribute(2, "y", y);
+        builder.AddAttribute(3, "class", "radar-label");
+        if (anchor != "start")
+            builder.AddAttribute(4, "text-anchor", anchor);
+        builder.AddContent(5, content);
+        builder.CloseElement();
+    };
+
+    static double Fx(double x) => (x + 4096) / 8192 * 410;
+    static double Fy(double y) => (5120 - y) / 10240 * 512;
+
+    (double X, double Y) Point(int index, double unit)
+    {
+        double angle = -Math.PI / 2 + index * Math.PI * 2 / RadarGroups.Length;
+        return (180 + Math.Cos(angle) * 112 * unit, 170 + Math.Sin(angle) * 112 * unit);
+    }
+
+    string Ring(double unit) => string.Join(" ", Enumerable.Range(0, RadarGroups.Length).Select(index =>
+    {
+        var point = Point(index, unit);
+        return N(point.X) + "," + N(point.Y);
+    }));
+
+    string Radar(AnalysisPlayer player)
+    {
+        var parts = new List<string>();
+        for (int i = 0; i < RadarGroups.Length; i++)
+        {
+            var rows = player.Compares.Where(item => item.Group == RadarGroups[i]).ToList();
+            double unit = 0.5;
+            if (rows.Count > 0)
+            {
+                var signed = rows.Where(item => item.Average > 0.0001).Select(item =>
+                {
+                    double ratio = item.Value / item.Average;
+                    return item.Positive ? ratio - 1 : 1 - ratio;
+                }).ToList();
+                if (signed.Count > 0)
+                    unit = Math.Clamp(0.5 + signed.Average() * 0.35, 0.05, 1);
+            }
+
+            var point = Point(i, unit);
+            parts.Add(N(point.X) + "," + N(point.Y));
+        }
+
+        return string.Join(" ", parts);
+    }
+
+    (double X, double Y) Node(int index, int count)
+    {
+        if (count <= 0)
+            return (230, 170);
+        double angle = -Math.PI / 2 + index * Math.PI * 2 / count;
+        return (230 + Math.Cos(angle) * 120, 170 + Math.Sin(angle) * 110);
+    }
+
+    static string SampleLine(List<AnalysisSample> samples, double duration, double y, double width)
+    {
+        return string.Join(" ", samples.Select(sample =>
+        {
+            double x = MarkX(sample.Time, duration, width);
+            double py = y - 6 - BoostLevel(sample.Boost) / 100 * 16;
+            return N(x) + "," + N(py);
+        }));
+    }
+
+    static double MarkX(double time, double duration, double width) =>
+        150 + (duration <= 0 ? 0 : Math.Clamp(time / duration, 0, 1) * (width - 170));
+
+    static double BoostLevel(double boost) => Math.Clamp(boost > 150 ? boost / 100.0 : boost, 0, 100);
+
+    static string HeatColor(double heat)
+    {
+        heat = Math.Clamp(heat, 0, 1);
+        (int R, int G, int B) from, to;
+        double span;
+        if (heat < 0.45)
+        {
+            from = (127, 29, 29);
+            to = (220, 38, 38);
+            span = heat / 0.45;
+        }
+        else if (heat < 0.75)
+        {
+            from = (220, 38, 38);
+            to = (249, 115, 22);
+            span = (heat - 0.45) / 0.3;
+        }
+        else
+        {
+            from = (249, 115, 22);
+            to = (254, 240, 138);
+            span = (heat - 0.75) / 0.25;
+        }
+
+        int Mix(int start, int end) => (int)Math.Round(start + (end - start) * span);
+        return $"#{Mix(from.R, to.R):X2}{Mix(from.G, to.G):X2}{Mix(from.B, to.B):X2}";
+    }
+
+    static string BoostColor(double boost)
+    {
+        boost = BoostLevel(boost);
+        return boost >= 70 ? "#3dcc84" : boost >= 30 ? "#e6c200" : "#ff5c5c";
+    }
+
+    double Xg(AnalysisPlayer player) =>
+        ShownShots.Where(shot => Same(shot.Player, player.Name)).Sum(shot => shot.ExpectedGoals);
+
+    static string FormatTime(double seconds)
+    {
+        var time = TimeSpan.FromSeconds(Math.Max(0, seconds));
+        return time.ToString(@"m\:ss");
+    }
+
+    int[] CombinedHeat()
+    {
+        int cells = (report?.HeatWidth ?? 0) * (report?.HeatHeight ?? 0);
+        var grid = new int[cells];
+        foreach (var player in Shown)
+        {
+            for (int i = 0; i < grid.Length && i < player.Heat.Length; i++)
+                grid[i] += player.Heat[i];
+        }
+
+        return grid;
+    }
+
+    double GameScore(AnalysisGame game, string name)
+    {
+        var mine = game.Players.FirstOrDefault(player => Same(player.Name, name));
+        if (mine is null)
+            return double.NaN;
+        var signed = new List<double>();
+        foreach (var stat in Catalog)
+        {
+            var values = game.Players.Select(player => player.Stats.GetValueOrDefault(stat.Key)).ToList();
+            if (values.Count == 0)
+                continue;
+            double mean = values.Average();
+            if (mean <= 0.0001)
+                continue;
+            double ratio = mine.Stats.GetValueOrDefault(stat.Key) / mean;
+            signed.Add(stat.Positive ? ratio - 1 : 1 - ratio);
+        }
+
+        return signed.Count == 0 ? 60 : 60 + 20 * signed.Average();
+    }
+
+    double GameValues(string name, bool wins)
+    {
+        var values = report!.Games
+            .Select(game => game.Players.FirstOrDefault(player => Same(player.Name, name) && player.Won == wins))
+            .Where(player => player is not null)
+            .Select(player => player!.Stats.GetValueOrDefault(seriesStat))
+            .ToList();
+        return values.Count == 0 ? 0 : values.Average();
+    }
+
+    (double X, double Y) ScatterPoint(AnalysisPlayer player)
+    {
+        var players = Shown.ToList();
+        var xs = players.Select(item => Value(item, scatterX)).ToList();
+        var ys = players.Select(item => Value(item, scatterY)).ToList();
+        double x0 = xs.Count == 0 ? 0 : xs.Min();
+        double x1 = xs.Count == 0 ? 1 : xs.Max();
+        double y0 = ys.Count == 0 ? 0 : ys.Min();
+        double y1 = ys.Count == 0 ? 1 : ys.Max();
+        if (Math.Abs(x1 - x0) < 0.001)
+            x1 = x0 + 1;
+        if (Math.Abs(y1 - y0) < 0.001)
+            y1 = y0 + 1;
+        return (
+            30 + (Value(player, scatterX) - x0) / (x1 - x0) * 360,
+            250 - (Value(player, scatterY) - y0) / (y1 - y0) * 210);
+    }
+
+    double Pearson()
+    {
+        var players = Shown.ToList();
+        if (players.Count < 2)
+            return 0;
+        var xs = players.Select(player => Value(player, scatterX)).ToList();
+        var ys = players.Select(player => Value(player, scatterY)).ToList();
+        double mx = xs.Average();
+        double my = ys.Average();
+        double num = 0, dx = 0, dy = 0;
+        for (int i = 0; i < xs.Count; i++)
+        {
+            double a = xs[i] - mx;
+            double b = ys[i] - my;
+            num += a * b;
+            dx += a * a;
+            dy += b * b;
+        }
+
+        return dx < 0.0000001 || dy < 0.0000001 ? 0 : num / Math.Sqrt(dx * dy);
+    }
+
+    static double PlotY(double value, double low, double high) =>
+        210 - (value - low) / Math.Max(0.001, high - low) * 180;
+
+    sealed class ProblemText
+    {
+        public string Message { get; set; } = "";
+    }
+}

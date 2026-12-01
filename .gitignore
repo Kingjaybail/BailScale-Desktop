@@ -1,0 +1,30 @@
+# Build
+**/bin/
+**/obj/
+**/publish/
+**/publish-ui/
+
+# User / local data
+backend/Data/bailscale.db
+backend/Data/bailscale.db-*
+backend/Data/stored_files/
+backend/Data/Logs/
+backend/Data/replay_folder.txt
+backend/Data/settings.json
+backend/Data/models/*.gguf
+
+# Packaged app / WebView2
+publish/
+*.WebView2/
+
+# IDE / OS
+.vs/
+.idea/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+
+# Secrets / env
+.env
+.env.*

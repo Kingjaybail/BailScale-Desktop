@@ -1,0 +1,158 @@
+@inject AppSettingsState Settings
+@implements IDisposable
+
+<div class="score-players">
+    @foreach (var player in Players)
+    {
+        var open = string.Equals(opened, player.Name, StringComparison.Ordinal);
+        <section class="score-player">
+            <button type="button" class="score-player-btn" aria-expanded="@open" @onclick="() => Toggle(player.Name)">
+                <span class="score-chev">@(open ? "▾" : "▸")</span>
+                <span class="score-who @(player.Team == 0 ? "blue" : "orange")">@player.Name</span>
+                @if (player.Games > 1)
+                {
+                    <span class="muted">@player.Games games</span>
+                }
+            </button>
+            @if (open)
+            {
+                @if (Settings.CoachMode)
+                {
+                    <div class="score-dump">
+                        <input class="bc-input score-search" placeholder="Search stats" @bind="search" @bind:event="oninput" />
+                        <table class="score-table">
+                            <thead>
+                                <tr>
+                                    <th>Stat</th>
+                                    <th>Key</th>
+                                    <th>Player</th>
+                                    <th>@AverageLabel</th>
+                                    <th>Delta</th>
+                                    <th>Dir</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var stat in Filtered(ScoreBoard.All))
+                                {
+                                    var mine = player.Values.GetValueOrDefault(stat.Key);
+                                    var avg = Average(stat.Key);
+                                    var mark = Mark(stat, mine, avg);
+                                    <tr>
+                                        <td class="stat">@stat.Label</td>
+                                        <td class="muted">@stat.Key</td>
+                                        <td>@Show(stat.Key, mine)</td>
+                                        <td>@Show(stat.Key, avg)</td>
+                                        <td>@Delta(stat.Key, mine, avg)</td>
+                                        <td class="muted">@(stat.HigherIsBetter ? "higher" : "lower")</td>
+                                        <td class="score-mark @mark.Tone">@mark.Glyph</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+                else
+                {
+                    <div class="score-split">
+                        @foreach (var side in Sides)
+                        {
+                            <section class="score-card @side.Tone">
+                                <h3>@side.Title <span>@side.Note</span></h3>
+                                <table class="score-table">
+                                    <thead>
+                                        <tr>
+                                            <th>Stat</th>
+                                            <th>Player</th>
+                                            <th>@AverageLabel</th>
+                                            <th></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var stat in side.Stats)
+                                        {
+                                            var mine = player.Values.GetValueOrDefault(stat.Key);
+                                            var avg = Average(stat.Key);
+                                            var mark = Mark(stat, mine, avg);
+                                            <tr>
+                                                <td class="stat">@stat.Label</td>
+                                                <td>@Show(stat.Key, mine)</td>
+                                                <td>@Show(stat.Key, avg)</td>
+                                                <td class="score-mark @mark.Tone">@mark.Glyph</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </section>
+                        }
+                    </div>
+                }
+            }
+        </section>
+    }
+</div>
+
+@code {
+    static readonly (string Title, string Note, string Tone, ScoreBoard.Stat[] Stats)[] Sides =
+    [
+        ("Positive stats", "Higher is better", "good", ScoreBoard.Positive),
+        ("Negative stats", "Lower is better", "bad", ScoreBoard.Negative)
+    ];
+
+    [Parameter] public IReadOnlyList<ScoreBoardPlayer> Players { get; set; } = [];
+    [Parameter] public string AverageLabel { get; set; } = "Series avg";
+
+    string opened = "";
+    string search = "";
+
+    protected override void OnInitialized() => Settings.Changed += OnChanged;
+
+    public void Dispose() => Settings.Changed -= OnChanged;
+
+    void OnChanged() => _ = InvokeAsync(StateHasChanged);
+
+    void Toggle(string name) =>
+        opened = string.Equals(opened, name, StringComparison.Ordinal) ? "" : name;
+
+    IEnumerable<ScoreBoard.Stat> Filtered(IEnumerable<ScoreBoard.Stat> stats)
+    {
+        var needle = search.Trim();
+        if (needle.Length == 0)
+            return stats;
+        return stats.Where(stat =>
+            stat.Label.Contains(needle, StringComparison.OrdinalIgnoreCase)
+            || stat.Key.Contains(needle, StringComparison.OrdinalIgnoreCase));
+    }
+
+    double Average(string key)
+    {
+        double games = Players.Sum(player => player.Games);
+        if (games <= 0)
+            return Players.Count == 0 ? 0 : Players.Average(player => player.Values.GetValueOrDefault(key));
+        return Players.Sum(player => player.Values.GetValueOrDefault(key) * player.Games) / games;
+    }
+
+    static string Show(string key, double value) =>
+        StatText.TryFormat(key, value, out var text) ? text : value.ToString("0.0");
+
+    static string Delta(string key, double mine, double avg)
+    {
+        double delta = mine - avg;
+        string sign = delta > 0 ? "+" : "";
+        if (StatText.TryFormat(key, Math.Abs(delta), out var text) && !text.Contains(':'))
+            return sign + (delta < 0 ? "-" : "") + text.TrimStart('-');
+        return sign + delta.ToString("0.0");
+    }
+
+    static (string Glyph, string Tone) Mark(ScoreBoard.Stat stat, double mine, double avg)
+    {
+        if (Show(stat.Key, mine) == Show(stat.Key, avg))
+            return ("—", "tie");
+        double scale = Math.Max(Math.Abs(mine), Math.Abs(avg));
+        if (scale < 0.0001 || Math.Abs(mine - avg) / scale < 0.05)
+            return ("—", "tie");
+        bool higher = mine > avg;
+        bool better = stat.HigherIsBetter ? higher : !higher;
+        return (higher ? "↑" : "↓", better ? "good" : "bad");
+    }
+}

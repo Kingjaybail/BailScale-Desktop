@@ -1,0 +1,1202 @@
+@page "/"
+@page "/replays"
+@page "/groups"
+@page "/groups/{FolderId:long}"
+@implements IDisposable
+@using RLCoach.Frontend.Models
+@inject HttpClient Http
+@inject NavigationManager Nav
+
+<PageTitle>Replays</PageTitle>
+
+<div class="bc-page" tabindex="0" @ref="pageRoot" @onkeydown="OnKey">
+@if (groupIndex)
+{
+    <div class="group-index">
+        <h1>Replay groups</h1>
+        @if (!loaded)
+        {
+            <p class="muted">Loading groups...</p>
+        }
+        else if (folders.Count == 0)
+        {
+            <p class="muted">No groups yet. Create one from a replay's group button.</p>
+        }
+        else
+        {
+            <div class="group-index-list">
+                @foreach (var folder in folders)
+                {
+                    <button type="button" class="group-index-card" @onclick="() => ShowFolder(folder.Id)">
+                        <strong>@folder.Name</strong>
+                        <span>@replays.Count(replay => replay.FolderId == folder.Id) replay(s)</span>
+                    </button>
+                }
+            </div>
+        }
+    </div>
+}
+else if (!OnGroupPage)
+{
+    <div class="bc-totals">
+        <span>total replays</span>
+        <span class="bc-tag primary">@replays.Count</span>
+    </div>
+
+    <div class="bc-filters" @onkeydown:stopPropagation>
+        <div class="bc-filter-grid">
+            <div>
+                <input class="bc-input" placeholder="Title" @bind="titleQuery" @bind:event="oninput" />
+                <div class="bc-help">Replay title</div>
+            </div>
+            <div>
+                <input class="bc-input" placeholder="Player" @bind="playerQuery" @bind:event="oninput" />
+                <div class="bc-help">Player name</div>
+            </div>
+        </div>
+
+        <div class="bc-playlists">
+            @foreach (var group in PlaylistGroups)
+            {
+                <div class="pl-col">
+                    <div class="pl-head">
+                        <span>@group.Title.ToUpperInvariant()</span>
+                        <button type="button" title="Select all" @onclick="() => SetGroup(group.Items, true)">✓</button>
+                        <button type="button" title="Clear" @onclick="() => SetGroup(group.Items, false)">✕</button>
+                    </div>
+                    @foreach (var item in group.Items)
+                    {
+                        <label>
+                            <input type="checkbox" checked="@pickedPlaylists.Contains(item)" @onchange="() => TogglePlaylist(item)" />
+                            <span>@item</span>
+                        </label>
+                    }
+                </div>
+            }
+        </div>
+
+        <div class="bc-filter-line">
+            <div class="grow">
+                <select class="bc-select" @bind="mapFilter">
+                    <option value="">Any map</option>
+                    @foreach (var map in Maps)
+                    {
+                        <option value="@map">@map</option>
+                    }
+                </select>
+            </div>
+        </div>
+
+        <div class="bc-dates">
+            <div>
+                <div class="pair">
+                    <input class="bc-input" type="date" @bind="savedAfter" @bind:format="yyyy-MM-dd" />
+                    <input class="bc-input" type="date" @bind="savedBefore" @bind:format="yyyy-MM-dd" />
+                </div>
+                <div class="bc-help">Upload date</div>
+            </div>
+        </div>
+
+        <div class="bc-actions">
+            <button type="button" class="bc-btn primary" @onclick="FocusList">Filter</button>
+            <button type="button" class="bc-btn" @onclick="RandomReplay">Random replay</button>
+        </div>
+    </div>
+}
+
+    @if (!string.IsNullOrEmpty(savedNote))
+    {
+        <p class="saved-note">@savedNote</p>
+    }
+    @if (!string.IsNullOrEmpty(error))
+    {
+        <p class="text-danger">@error</p>
+    }
+
+    @if (OnGroupPage && CurrentFolder is not null)
+    {
+        var board = BuildBoard();
+        <div class="group-view">
+            <div class="group-crumb">
+                <button type="button" @onclick="ShowGroups">Groups</button>
+                <span>/</span>
+                <span>@CurrentFolder.Name</span>
+            </div>
+            <div class="group-title-row">
+                <h1>@CurrentFolder.Name</h1>
+                <button type="button" class="icon-btn danger" title="Delete group" @onclick="() => DeleteFolder(CurrentFolder.Id)">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M9 7V5h6v2M8 7l1 13h6l1-13"/></svg>
+                </button>
+            </div>
+            <p class="bc-help">@board.Games.Count replays</p>
+
+            @if (board.Games.Count > 0)
+            {
+                @for (var s = 0; s < board.Series.Count; s++)
+                {
+                    var block = board.Series[s];
+                    <div class="series-wrap @(s > 0 ? "series-break" : "")">
+                        <table class="series">
+                            <thead>
+                                <tr>
+                                    <th></th>
+                                    <th></th>
+                                    @for (var i = 0; i < block.Games.Count; i++)
+                                    {
+                                        var game = block.Games[i];
+                                        <th>
+                                            <div>Game @(i + 1)</div>
+                                            @if (!string.IsNullOrWhiteSpace(game.Map))
+                                            {
+                                                <div class="sub">@game.Map</div>
+                                            }
+                                            <div class="sub">@game.SavedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</div>
+                                        </th>
+                                    }
+                                </tr>
+                            </thead>
+                            <tbody>
+                                <tr>
+                                    <td class="series-wins @WinClass(block.HomeWins, block.AwayWins)">@block.HomeWins</td>
+                                    <td class="series-team">
+                                        <div class="lineup">@JoinNames(block.HomePlayers, " & ")</div>
+                                        <div class="sub">@JoinNames(block.HomePlayers, ", ")</div>
+                                    </td>
+                                    @foreach (var game in block.Games)
+                                    {
+                                        var mine = block.Score(game, true);
+                                        var theirs = block.Score(game, false);
+                                        <td class="series-score @CellClass(mine, theirs)">@(mine?.ToString() ?? "–")</td>
+                                    }
+                                </tr>
+                                <tr>
+                                    <td class="series-wins @WinClass(block.AwayWins, block.HomeWins)">@block.AwayWins</td>
+                                    <td class="series-team">
+                                        <div class="lineup">@JoinNames(block.AwayPlayers, " & ")</div>
+                                        <div class="sub">@JoinNames(block.AwayPlayers, ", ")</div>
+                                    </td>
+                                    @foreach (var game in block.Games)
+                                    {
+                                        var mine = block.Score(game, false);
+                                        var theirs = block.Score(game, true);
+                                        <td class="series-score @CellClass(mine, theirs)">@(mine?.ToString() ?? "–")</td>
+                                    }
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                }
+            }
+
+            <div class="group-tabs">
+                <button type="button" class="@(groupTab == "group" ? "on" : "")" @onclick='() => groupTab = "group"'>Group</button>
+                <button type="button" class="@(groupTab == "players" ? "on" : "")" @onclick='() => groupTab = "players"'>Players</button>
+                <button type="button" class="@(groupTab == "teams" ? "on" : "")" @onclick='() => groupTab = "teams"'>Teams</button>
+                <button type="button" class="@(groupTab == "player-games" ? "on" : "")" @onclick='() => groupTab = "player-games"'>Players Games</button>
+                <button type="button" class="@(groupTab == "teams-games" ? "on" : "")" @onclick='() => groupTab = "teams-games"'>Teams Games</button>
+            </div>
+            <button type="button" class="new-group-link" @onclick="() => showNewGroup = !showNewGroup">+ New group</button>
+            @if (showNewGroup)
+            {
+                <div class="group-create inline" @onkeydown:stopPropagation>
+                    <input class="bc-input" placeholder="New group" @bind="newFolder" @bind:event="oninput" @onkeydown="FolderKey" />
+                    <button type="button" class="bc-btn primary" @onclick="CreateFolder">Create</button>
+                </div>
+            }
+
+            @if (groupTab is "players" or "teams" or "player-games" or "teams-games")
+            {
+                <GroupStats FolderId="CurrentFolder.Id" View="@groupTab" Home="board.HomePlayers" Away="board.AwayPlayers" />
+            }
+
+            @if (groupTab == "group")
+            {
+                <div class="group-replays-head">
+                    <h2>Replays in group</h2>
+                    <span>@board.Games.Count replay(s)</span>
+                </div>
+            }
+        </div>
+    }
+
+    @if (!OnGroupPage && !groupIndex)
+    {
+    <div class="bc-sort">
+        <button type="button" class="bc-sorter @(sortKey == "upload" ? "on" : "")" @onclick='() => ToggleSort("upload")'>
+            <span>Upload Date</span>
+            <span class="chev">@(sortKey == "upload" && !sortDesc ? "▲" : "▼")</span>
+        </button>
+        <button type="button" class="bc-sorter @(sortKey == "name" ? "on" : "")" @onclick='() => ToggleSort("name")'>
+            <span>Name</span>
+            <span class="chev">@(sortKey == "name" && !sortDesc ? "▲" : "▼")</span>
+        </button>
+        <span class="bc-count"><strong>@Visible.Count</strong> result(s)</span>
+    </div>
+    }
+
+    @if (!groupIndex && (!OnGroupPage || groupTab == "group"))
+    {
+    <div class="bc-hint">You can use <kbd>j</kbd> and <kbd>k</kbd> to navigate between replays, and <kbd>enter</kbd> to open a replay.</div>
+
+    <div class="bc-bulk">
+        <div class="bc-bulk-left">
+            @if (checkedIds.Count > 0)
+            {
+                <span class="bc-selected-count">@checkedIds.Count selected</span>
+            }
+            <label class="bc-check">
+                <input type="checkbox" checked="@AllVisibleChecked" @onchange="ToggleVisibleChecks" />
+                <span>Select all in page</span>
+            </label>
+        </div>
+        <div class="bc-bulk-actions">
+            <div class="group-box-wrap">
+                <button type="button" class="bc-icon-tool @(groupBox ? "on" : "")" title="Replay groups" @onclick="() => groupBox = !groupBox">
+                    <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zm0 2.2L6.5 8 12 11.1 17.5 8 12 5.2zM6 9.7v6.2l5 2.8v-6.2L6 9.7zm7 9 5-2.8V9.7l-5 2.8v6.2z"/></svg>
+                </button>
+                @if (groupBox)
+                {
+                    <div class="group-box" @onclick:stopPropagation @onkeydown:stopPropagation>
+                        <div class="group-box-title">Replay groups</div>
+                        <button type="button" class="group-item @(selectedFolder is null && !showUnsorted ? "active" : "")" @onclick="ShowAll">All replays</button>
+                        <button type="button" class="group-item @(showUnsorted ? "active" : "")" @onclick="ShowUnsorted">Unsorted</button>
+                        @foreach (var folder in folders)
+                        {
+                            <div class="group-item-row">
+                                <button type="button" class="group-item @(selectedFolder == folder.Id ? "active" : "")" @onclick="() => ShowFolder(folder.Id)">@folder.Name</button>
+                                @if (checkedIds.Count > 0)
+                                {
+                                    <button type="button" class="bc-btn primary" @onclick="() => AssignSelected(folder.Id)">Add</button>
+                                }
+                                <button type="button" class="icon-btn danger" title="Delete group" @onclick="() => DeleteFolder(folder.Id)">✕</button>
+                            </div>
+                        }
+                        @if (folders.Count == 0)
+                        {
+                            <p class="bc-help">No groups yet.</p>
+                        }
+                        <div class="group-create">
+                            <input class="bc-input" placeholder="New group" @bind="newFolder" @bind:event="oninput" @onkeydown="FolderKey" />
+                            <button type="button" class="bc-btn primary" @onclick="CreateFolder">Create</button>
+                        </div>
+                        @if (checkedIds.Count > 0)
+                        {
+                            <p class="bc-help">Add puts the @checkedIds.Count selected replay(s) in that group.</p>
+                        }
+                    </div>
+                }
+            </div>
+            <button type="button" class="bc-trash" title="Delete selected" disabled="@(checkedIds.Count == 0)" @onclick="DeleteSelected">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M9 7V5h6v2M8 7l1 13h6l1-13"/></svg>
+            </button>
+        </div>
+    </div>
+
+    @if (!loaded)
+    {
+        <p class="muted">Loading replays...</p>
+    }
+    else if (replays.Count == 0)
+    {
+        <p class="muted">No replays stored yet. Upload some, or turn the watcher on.</p>
+    }
+    else if (Visible.Count == 0)
+    {
+        <p class="muted">No replays match.</p>
+    }
+    else
+    {
+        <ul class="creplays">
+            @foreach (var replay in Visible)
+            {
+                <li class="@RowClass(replay)" @key="replay.Id" @onclick="() => Activate(replay)">
+                    <div class="score">
+                        <div class="blue"><p>@(replay.BlueScore?.ToString() ?? "–")</p></div>
+                        <div class="orange"><p>@(replay.OrangeScore?.ToString() ?? "–")</p></div>
+                    </div>
+                    <div class="main">
+                        <div class="row1">
+                            <h2 class="replay-title">
+                                @if (editingId == replay.Id)
+                                {
+                                    <input class="bc-input" style="width: 16rem" @bind="editingName" @bind:event="oninput" @onclick:stopPropagation @onkeydown:stopPropagation @onkeydown="(e) => RenameKey(e, replay)" />
+                                }
+                                else
+                                {
+                                    <button type="button" class="name-link" @onclick:stopPropagation @onclick="() => Activate(replay)">@replay.Name</button>
+                                }
+                            </h2>
+                            <div class="replay-meta">
+                                @foreach (var tag in Tags(replay))
+                                {
+                                    <div><span class="bc-tag">@tag</span></div>
+                                }
+                            </div>
+                            <div class="row-actions" @onclick:stopPropagation @onkeydown:stopPropagation>
+                                <input type="checkbox" title="Select" checked="@checkedIds.Contains(replay.Id)" @onchange="() => ToggleCheck(replay.Id)" />
+                                @if (editingId == replay.Id)
+                                {
+                                    <button type="button" class="icon-btn" title="Save" @onclick="() => SaveRename(replay)">✓</button>
+                                    <button type="button" class="icon-btn" title="Cancel" @onclick="CancelRename">✕</button>
+                                }
+                                else
+                                {
+                                    <button type="button" class="icon-btn" title="Rename" @onclick="() => BeginRename(replay)">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h4l10-10-4-4L4 16v4z"/></svg>
+                                    </button>
+                                    <button type="button" class="icon-btn danger" title="Delete" @onclick="() => Delete(replay.Id)">
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 7h16M9 7V5h6v2M8 7l1 13h6l1-13"/></svg>
+                                    </button>
+                                }
+                            </div>
+                        </div>
+                        @if (GroupName(replay).Length > 0)
+                        {
+                            <div class="groups-row">
+                                <div>Group(s):</div>
+                                <div class="group">
+                                    <button type="button" class="linkish" @onclick:stopPropagation @onclick="() => ShowFolder(replay.FolderId!.Value)">
+                                        <span class="icon">▣</span>@GroupName(replay)
+                                    </button>
+                                </div>
+                            </div>
+                        }
+                        <div class="extra-info">
+                            @if (!string.IsNullOrWhiteSpace(replay.Map))
+                            {
+                                <div title="Map">@replay.Map</div>
+                            }
+                            @if (replay.DurationSeconds is double seconds && seconds > 0)
+                            {
+                                <div title="Duration">@Clock(seconds)</div>
+                            }
+                            <div title="Uploaded">@replay.SavedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</div>
+                        </div>
+                        <div class="replay-players">
+                            <div class="blue team">
+                                @foreach (var player in replay.BluePlayers)
+                                {
+                                    <div class="player"><span class="player-name">@player</span></div>
+                                }
+                            </div>
+                            <div class="orange team">
+                                @foreach (var player in replay.OrangePlayers)
+                                {
+                                    <div class="player"><span class="player-name">@player</span></div>
+                                }
+                            </div>
+                        </div>
+                    </div>
+                </li>
+            }
+        </ul>
+    }
+    }
+</div>
+
+@code {
+    static readonly (string Title, string[] Items)[] PlaylistGroups =
+    [
+        ("Ranked", ["Ranked Duels", "Ranked Doubles", "Ranked Solo Standard", "Ranked Standard"]),
+        ("Unranked", ["Unranked Duels", "Unranked Doubles", "Unranked Standard", "Unranked Chaos"]),
+        ("Extra Modes", ["Ranked Hoops", "Ranked Rumble", "Ranked Dropshot", "Ranked SnowDay"]),
+        ("Other Modes", ["SnowDay", "RocketLabs", "Hoops", "Rumble", "Tournament", "Dropshot", "Rocket Labs", "Dropshot Rumble", "Heatseeker", "Gridiron", "Spooky Cube"]),
+        ("Misc", ["Private", "Season", "Offline", "Local Lobby"])
+    ];
+
+    readonly CancellationTokenSource lifetime = new();
+    readonly HashSet<string> pickedPlaylists = new(StringComparer.OrdinalIgnoreCase);
+    readonly HashSet<long> checkedIds = [];
+    List<StoredReplay> replays = [];
+    List<ReplayFolder> folders = [];
+    string? error;
+    string? savedNote;
+    long? editingId;
+    string editingName = "";
+    string newFolder = "";
+    string titleQuery = "";
+    string playerQuery = "";
+    string mapFilter = "";
+    DateTime? savedAfter;
+    DateTime? savedBefore;
+    string sortKey = "upload";
+    bool sortDesc = true;
+    long? selectedFolder;
+    bool showUnsorted;
+    [Parameter] public long FolderId { get; set; }
+
+    long? selectedId;
+    bool groupBox;
+    bool groupPage;
+    bool groupIndex;
+    bool showNewGroup;
+    string groupTab = "group";
+    ElementReference pageRoot;
+    bool focused;
+    long lastId;
+    bool loaded;
+
+    IEnumerable<string> Maps => replays
+        .Select(replay => replay.Map)
+        .Where(map => !string.IsNullOrWhiteSpace(map))
+        .Distinct(StringComparer.OrdinalIgnoreCase)
+        .OrderBy(map => map, StringComparer.OrdinalIgnoreCase);
+
+    bool AllVisibleChecked => Visible.Count > 0 && Visible.All(replay => checkedIds.Contains(replay.Id));
+
+    List<StoredReplay> Visible
+    {
+        get
+        {
+            IEnumerable<StoredReplay> rows = replays;
+            if (showUnsorted)
+                rows = rows.Where(replay => replay.FolderId is null);
+            else if (selectedFolder is long folderId)
+                rows = rows.Where(replay => replay.FolderId == folderId);
+
+            if (!groupPage && !string.IsNullOrWhiteSpace(titleQuery))
+                rows = rows.Where(replay => replay.Name.Contains(titleQuery.Trim(), StringComparison.OrdinalIgnoreCase));
+
+            if (!groupPage && !string.IsNullOrWhiteSpace(playerQuery))
+            {
+                var needle = playerQuery.Trim();
+                rows = rows.Where(replay =>
+                    replay.BluePlayers.Any(name => name.Contains(needle, StringComparison.OrdinalIgnoreCase)) ||
+                    replay.OrangePlayers.Any(name => name.Contains(needle, StringComparison.OrdinalIgnoreCase)));
+            }
+
+            if (!groupPage && pickedPlaylists.Count > 0)
+                rows = rows.Where(MatchesPlaylist);
+
+            if (!groupPage && !string.IsNullOrWhiteSpace(mapFilter))
+                rows = rows.Where(replay => string.Equals(replay.Map, mapFilter, StringComparison.OrdinalIgnoreCase));
+
+            if (!groupPage && savedAfter is DateTime after)
+                rows = rows.Where(replay => replay.SavedAt.ToLocalTime().Date >= after.Date);
+            if (!groupPage && savedBefore is DateTime before)
+                rows = rows.Where(replay => replay.SavedAt.ToLocalTime().Date <= before.Date);
+
+            rows = sortKey == "name"
+                ? (sortDesc
+                    ? rows.OrderByDescending(replay => replay.Name, StringComparer.OrdinalIgnoreCase)
+                    : rows.OrderBy(replay => replay.Name, StringComparer.OrdinalIgnoreCase))
+                : (sortDesc
+                    ? rows.OrderByDescending(replay => replay.SavedAt)
+                    : rows.OrderBy(replay => replay.SavedAt));
+
+            return rows.ToList();
+        }
+    }
+
+    void ToggleSort(string key)
+    {
+        if (sortKey == key)
+            sortDesc = !sortDesc;
+        else
+        {
+            sortKey = key;
+            sortDesc = key == "upload";
+        }
+    }
+
+    void TogglePlaylist(string name)
+    {
+        if (!pickedPlaylists.Add(name))
+            pickedPlaylists.Remove(name);
+    }
+
+    void SetGroup(string[] items, bool on)
+    {
+        foreach (var item in items)
+        {
+            if (on)
+                pickedPlaylists.Add(item);
+            else
+                pickedPlaylists.Remove(item);
+        }
+    }
+
+    bool MatchesPlaylist(StoredReplay replay)
+    {
+        var text = replay.Playlist ?? "";
+        return pickedPlaylists.Any(pick => PlaylistHit(text, pick));
+    }
+
+    static bool PlaylistHit(string playlist, string pick)
+    {
+        var text = playlist.ToLowerInvariant();
+        var want = pick.ToLowerInvariant();
+        var size = text.StartsWith("1v1") ? "duels"
+            : text.StartsWith("2v2") ? "doubles"
+            : text.StartsWith("3v3") ? "standard"
+            : text.StartsWith("4v4") ? "chaos"
+            : "";
+
+        if (want is "private" or "season" or "offline")
+            return text.Contains(want);
+        if (want == "local lobby")
+            return text.Contains("local");
+        if (text.Contains("private") || text.Contains("season") || text.Contains("offline") || text.Contains("local"))
+            return false;
+        if (want.Contains("dropshot") && want.Contains("rumble"))
+            return text.Contains("dropshot") && text.Contains("rumble");
+        if (want.Contains("hoops")) return text.Contains("hoops");
+        if (want.Contains("rumble")) return text.Contains("rumble");
+        if (want.Contains("dropshot")) return text.Contains("dropshot");
+        if (want.Contains("snow")) return text.Contains("snow");
+        if (want.Contains("heat")) return text.Contains("heat");
+        if (want.Contains("gridiron")) return text.Contains("gridiron");
+        if (want.Contains("tournament")) return text.Contains("tournament");
+        if (want.Contains("lab")) return text.Contains("lab");
+        if (want.Contains("spooky")) return text.Contains("spooky");
+        if (want.Contains("solo standard")) return size == "standard" && text.Contains("solo");
+        if (want.Contains("duels")) return size == "duels" || text.Contains("duel");
+        if (want.Contains("doubles")) return size == "doubles" || text.Contains("double");
+        if (want.Contains("chaos")) return size == "chaos" || text.Contains("chaos");
+        if (want.Contains("standard")) return size == "standard" || text.Contains("standard");
+        return text.Contains(want);
+    }
+
+    static IEnumerable<string> Tags(StoredReplay replay) =>
+        (replay.Playlist ?? "").Split('·', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+    bool OnGroupPage => groupPage && CurrentFolder is not null;
+
+    ReplayFolder? CurrentFolder =>
+        selectedFolder is long id ? folders.FirstOrDefault(folder => folder.Id == id) : null;
+
+    protected override void OnInitialized() => Nav.LocationChanged += OnLocationChanged;
+
+    protected override void OnParametersSet() => ApplyRoute();
+
+    void OnLocationChanged(object? sender, LocationChangedEventArgs e)
+    {
+        ApplyRoute();
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    void ApplyRoute()
+    {
+        var path = Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].Trim('/');
+        if (path.StartsWith("groups/", StringComparison.OrdinalIgnoreCase)
+            && long.TryParse(path["groups/".Length..], out var folderId))
+        {
+            groupIndex = false;
+            showUnsorted = false;
+            groupPage = true;
+            if (selectedFolder != folderId)
+                groupTab = "group";
+            selectedFolder = folderId;
+            return;
+        }
+
+        if (path.Equals("groups", StringComparison.OrdinalIgnoreCase))
+        {
+            groupPage = false;
+            groupIndex = true;
+            selectedFolder = null;
+            showUnsorted = false;
+            return;
+        }
+
+        groupPage = false;
+        groupIndex = false;
+        selectedFolder = null;
+    }
+
+    void ShowAll()
+    {
+        selectedFolder = null;
+        showUnsorted = false;
+        groupPage = false;
+        groupIndex = false;
+        groupTab = "group";
+        var path = Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].Trim('/');
+        if (path.Length > 0)
+            Nav.NavigateTo("/");
+    }
+
+    void ShowGroups()
+    {
+        groupPage = false;
+        groupIndex = true;
+        selectedFolder = null;
+        Nav.NavigateTo("/groups");
+    }
+
+    void ShowUnsorted()
+    {
+        selectedFolder = null;
+        showUnsorted = true;
+        groupPage = false;
+    }
+
+    void ShowFolder(long id)
+    {
+        selectedFolder = id;
+        showUnsorted = false;
+        groupPage = true;
+        groupIndex = false;
+        groupTab = "group";
+        groupBox = false;
+        var target = "groups/" + id;
+        var path = Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].Trim('/');
+        if (!path.Equals(target, StringComparison.OrdinalIgnoreCase))
+            Nav.NavigateTo("/" + target);
+    }
+
+    SeriesBoard BuildBoard()
+    {
+        var games = replays
+            .Where(replay => replay.FolderId == selectedFolder)
+            .OrderBy(replay => replay.SavedAt)
+            .ThenBy(replay => replay.Id)
+            .ToList();
+        var home = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var away = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seed = games.FirstOrDefault(game => game.BluePlayers.Length + game.OrangePlayers.Length > 0);
+        if (seed is not null)
+        {
+            foreach (var player in seed.BluePlayers)
+                if (!string.IsNullOrWhiteSpace(player))
+                    home.Add(player);
+            foreach (var player in seed.OrangePlayers)
+                if (!string.IsNullOrWhiteSpace(player))
+                    away.Add(player);
+        }
+
+        var blueIsHome = new Dictionary<long, bool>();
+        var homeCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var awayCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var homeWins = 0;
+        var awayWins = 0;
+        foreach (var game in games)
+        {
+            var blueHome = game.BluePlayers.Count(home.Contains);
+            var blueAway = game.BluePlayers.Count(away.Contains);
+            var orangeHome = game.OrangePlayers.Count(home.Contains);
+            var orangeAway = game.OrangePlayers.Count(away.Contains);
+            var isHome = blueHome + orangeAway >= blueAway + orangeHome;
+            blueIsHome[game.Id] = isHome;
+            foreach (var player in isHome ? game.BluePlayers : game.OrangePlayers)
+                Count(home, homeCounts, player);
+            foreach (var player in isHome ? game.OrangePlayers : game.BluePlayers)
+                Count(away, awayCounts, player);
+
+            var homeScore = isHome ? game.BlueScore : game.OrangeScore;
+            var awayScore = isHome ? game.OrangeScore : game.BlueScore;
+            if (homeScore is int left && awayScore is int right)
+            {
+                if (left > right)
+                    homeWins++;
+                else if (right > left)
+                    awayWins++;
+            }
+        }
+
+        return new SeriesBoard
+        {
+            Games = games,
+            Series = SplitSeries(games),
+            HomePlayers = Ranked(homeCounts),
+            AwayPlayers = Ranked(awayCounts),
+            BlueIsHome = blueIsHome,
+            HomeWins = homeWins,
+            AwayWins = awayWins
+        };
+
+        static void Count(HashSet<string> team, Dictionary<string, int> counts, string player)
+        {
+            if (string.IsNullOrWhiteSpace(player))
+                return;
+            team.Add(player);
+            counts[player] = counts.GetValueOrDefault(player) + 1;
+        }
+
+        static List<string> Ranked(Dictionary<string, int> counts) =>
+            counts.OrderByDescending(pair => pair.Value).ThenBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase).Select(pair => pair.Key).ToList();
+    }
+
+    static List<SeriesBlock> SplitSeries(List<StoredReplay> games)
+    {
+        var blocks = new List<SeriesBlock>();
+        foreach (var game in games)
+        {
+            var blue = Names(game.BluePlayers);
+            var orange = Names(game.OrangePlayers);
+            var blueKey = Signature(blue);
+            var orangeKey = Signature(orange);
+            SeriesBlock? match = null;
+            var blueIsHome = true;
+            foreach (var block in blocks)
+            {
+                if (block.HomeKey == blueKey && block.AwayKey == orangeKey)
+                {
+                    match = block;
+                    blueIsHome = true;
+                    break;
+                }
+
+                if (block.HomeKey == orangeKey && block.AwayKey == blueKey)
+                {
+                    match = block;
+                    blueIsHome = false;
+                    break;
+                }
+            }
+
+            if (match is null)
+            {
+                match = new SeriesBlock
+                {
+                    HomePlayers = blue,
+                    AwayPlayers = orange,
+                    HomeKey = blueKey,
+                    AwayKey = orangeKey
+                };
+                blocks.Add(match);
+            }
+
+            match.Games.Add(game);
+            match.BlueIsHome[game.Id] = blueIsHome;
+            var homeScore = blueIsHome ? game.BlueScore : game.OrangeScore;
+            var awayScore = blueIsHome ? game.OrangeScore : game.BlueScore;
+            if (homeScore is int left && awayScore is int right)
+            {
+                if (left > right)
+                    match.HomeWins++;
+                else if (right > left)
+                    match.AwayWins++;
+            }
+        }
+
+        return blocks;
+    }
+
+    static List<string> Names(IEnumerable<string> players)
+    {
+        var names = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var player in players)
+        {
+            if (string.IsNullOrWhiteSpace(player) || !seen.Add(player))
+                continue;
+            names.Add(player.Trim());
+        }
+
+        return names;
+    }
+
+    static string Signature(IReadOnlyList<string> players) =>
+        string.Join("\u001f", players.Select(player => player.ToLowerInvariant()).OrderBy(player => player, StringComparer.Ordinal));
+
+    IEnumerable<PlayerLine> PlayerLines(SeriesBoard board)
+    {
+        var names = board.HomePlayers.Concat(board.AwayPlayers).Distinct(StringComparer.OrdinalIgnoreCase);
+        foreach (var name in names.OrderBy(name => name, StringComparer.OrdinalIgnoreCase))
+        {
+            var games = 0;
+            var wins = 0;
+            var losses = 0;
+            foreach (var game in board.Games)
+            {
+                var onHome = board.Played(game, name, true);
+                var onAway = board.Played(game, name, false);
+                if (!onHome && !onAway)
+                    continue;
+                games++;
+                var mine = board.Score(game, onHome);
+                var theirs = board.Score(game, !onHome);
+                if (mine is int left && theirs is int right)
+                {
+                    if (left > right)
+                        wins++;
+                    else if (right > left)
+                        losses++;
+                }
+            }
+
+            yield return new PlayerLine(name, games, wins, losses);
+        }
+    }
+
+    static string JoinNames(IReadOnlyList<string> players, string separator) =>
+        players.Count == 0 ? "Unknown" : string.Join(separator, players);
+
+    static string CellClass(int? mine, int? theirs)
+    {
+        if (mine is null || theirs is null || mine == theirs)
+            return "tie";
+        return mine > theirs ? "win" : "loss";
+    }
+
+    static string WinClass(int mine, int theirs)
+    {
+        if (mine == theirs)
+            return "tie";
+        return mine > theirs ? "win" : "loss";
+    }
+
+    string GroupName(StoredReplay replay) =>
+        folders.FirstOrDefault(folder => folder.Id == replay.FolderId)?.Name ?? "";
+
+    static string Clock(double seconds)
+    {
+        var time = TimeSpan.FromSeconds(seconds);
+        return $"{(int)time.TotalMinutes:00}:{time.Seconds:00}";
+    }
+
+    void ToggleCheck(long id)
+    {
+        if (!checkedIds.Add(id))
+            checkedIds.Remove(id);
+    }
+
+    void ToggleVisibleChecks()
+    {
+        if (AllVisibleChecked)
+        {
+            foreach (var replay in Visible)
+                checkedIds.Remove(replay.Id);
+        }
+        else
+        {
+            foreach (var replay in Visible)
+                checkedIds.Add(replay.Id);
+        }
+    }
+
+    async Task FocusList() => await pageRoot.FocusAsync();
+
+    void RandomReplay()
+    {
+        var visible = Visible;
+        if (visible.Count == 0)
+            return;
+        Open(visible[Random.Shared.Next(visible.Count)]);
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Load();
+        var existing = await Http.GetFromJsonAsync<List<ReplayNotice>>("api/activity?after=0") ?? [];
+        if (existing.Count > 0)
+            lastId = existing.Max(notice => notice.Id);
+        _ = WatchForSaves(lifetime.Token);
+    }
+
+    async Task WatchForSaves(CancellationToken token)
+    {
+        try
+        {
+            using var timer = new PeriodicTimer(TimeSpan.FromSeconds(2));
+            while (await timer.WaitForNextTickAsync(token))
+            {
+                var news = await Http.GetFromJsonAsync<List<ReplayNotice>>($"api/activity?after={lastId}", token) ?? [];
+                if (news.Count == 0)
+                    continue;
+
+                lastId = news.Max(notice => notice.Id);
+                savedNote = news.Count == 1
+                    ? "Saved " + news[^1].Name
+                    : $"Saved {news.Count} replays";
+                await Load();
+                if (!token.IsCancellationRequested)
+                    await InvokeAsync(StateHasChanged);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+    }
+
+    async Task Load()
+    {
+        error = null;
+        try
+        {
+            var library = await Http.GetFromJsonAsync<ReplayLibrary>("api/replays");
+            replays = library?.Replays ?? [];
+            folders = library?.Folders ?? [];
+            checkedIds.RemoveWhere(id => replays.All(replay => replay.Id != id));
+            if (selectedFolder is long folderId && folders.All(folder => folder.Id != folderId))
+                ShowAll();
+            var visible = Visible;
+            if (visible.Count == 0)
+                selectedId = null;
+            else if (selectedId is not long current || visible.All(replay => replay.Id != current))
+                selectedId = visible[0].Id;
+            loaded = true;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            loaded = true;
+        }
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!focused && loaded && replays.Count > 0)
+        {
+            focused = true;
+            await pageRoot.FocusAsync();
+        }
+    }
+
+    void OnKey(KeyboardEventArgs e)
+    {
+        if (editingId is not null)
+            return;
+
+        var visible = Visible;
+        if (visible.Count == 0)
+            return;
+
+        var index = visible.FindIndex(replay => replay.Id == selectedId);
+        if (index < 0)
+            index = 0;
+
+        if (e.Key is "j" or "ArrowDown")
+            selectedId = visible[Math.Min(index + 1, visible.Count - 1)].Id;
+        else if (e.Key is "k" or "ArrowUp")
+            selectedId = visible[Math.Max(index - 1, 0)].Id;
+        else if (e.Key == "Enter")
+            Open(visible[index]);
+    }
+
+    string RowClass(StoredReplay replay)
+    {
+        var highlighted = replay.Id == selectedId ? "highlighted" : "";
+        var picked = checkedIds.Contains(replay.Id) ? "picked" : "";
+        return $"{highlighted} {picked}";
+    }
+
+    void Activate(StoredReplay replay)
+    {
+        selectedId = replay.Id;
+        if (checkedIds.Count > 0)
+        {
+            checkedIds.Add(replay.Id);
+            return;
+        }
+
+        Open(replay);
+    }
+
+    void Open(StoredReplay replay)
+    {
+        selectedId = replay.Id;
+        Nav.NavigateTo("/parse?id=" + replay.Id + "&name=" + Uri.EscapeDataString(replay.Name));
+    }
+
+    async Task FolderKey(KeyboardEventArgs e)
+    {
+        if (e.Key == "Enter")
+            await CreateFolder();
+    }
+
+    async Task CreateFolder()
+    {
+        var name = newFolder.Trim();
+        if (name.Length == 0)
+            return;
+
+        error = null;
+        try
+        {
+            var response = await Http.PostAsJsonAsync("api/folders", new { name });
+            if (!response.IsSuccessStatusCode)
+            {
+                error = await ErrorText(response, "Could not create that group.");
+                return;
+            }
+
+            var created = await response.Content.ReadFromJsonAsync<ReplayFolder>();
+            newFolder = "";
+            if (created is null)
+                return;
+
+            if (checkedIds.Count > 0)
+                await AssignSelected(created.Id);
+            else
+            {
+                ShowFolder(created.Id);
+                await Load();
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    async Task DeleteFolder(long id)
+    {
+        if (!await Post("api/folders/delete", new { id }, "Could not delete that group."))
+            return;
+
+        if (selectedFolder == id)
+            ShowAll();
+        await Load();
+    }
+
+    async Task AssignSelected(long folderId)
+    {
+        foreach (var id in checkedIds.ToList())
+        {
+            var replay = replays.FirstOrDefault(item => item.Id == id);
+            if (replay is null || replay.FolderId == folderId)
+                continue;
+
+            if (!await Post("api/replays/move", new { id, folderId }, "Could not move that replay."))
+                return;
+        }
+
+        ShowFolder(folderId);
+        await Load();
+    }
+
+    void BeginRename(StoredReplay replay)
+    {
+        editingId = replay.Id;
+        editingName = replay.Name;
+        savedNote = null;
+    }
+
+    void CancelRename()
+    {
+        editingId = null;
+        editingName = "";
+    }
+
+    async Task RenameKey(KeyboardEventArgs e, StoredReplay replay)
+    {
+        if (e.Key == "Enter")
+            await SaveRename(replay);
+        else if (e.Key == "Escape")
+            CancelRename();
+    }
+
+    async Task SaveRename(StoredReplay replay)
+    {
+        if (!await Post("api/replays/rename", new { id = replay.Id, name = editingName }, "Could not rename that replay."))
+            return;
+
+        CancelRename();
+        await Load();
+    }
+
+    async Task Delete(long id)
+    {
+        if (!await Post("api/replays/delete", new { id }, "Could not delete that replay."))
+            return;
+
+        checkedIds.Remove(id);
+        await Load();
+    }
+
+    async Task DeleteSelected()
+    {
+        var ids = checkedIds.ToList();
+        foreach (var id in ids)
+        {
+            if (!await Post("api/replays/delete", new { id }, "Could not delete that replay."))
+                return;
+            checkedIds.Remove(id);
+        }
+
+        await Load();
+    }
+
+    async Task<bool> Post(string url, object body, string fallback)
+    {
+        error = null;
+        savedNote = null;
+        try
+        {
+            var response = await Http.PostAsJsonAsync(url, body);
+            if (response.IsSuccessStatusCode)
+                return true;
+
+            error = await ErrorText(response, fallback);
+            return false;
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    static async Task<string> ErrorText(HttpResponseMessage response, string fallback)
+    {
+        try
+        {
+            var body = await response.Content.ReadFromJsonAsync<ApiMessage>();
+            if (!string.IsNullOrWhiteSpace(body?.Message))
+                return body.Message;
+        }
+        catch (Exception)
+        {
+        }
+
+        return fallback;
+    }
+
+    public void Dispose()
+    {
+        Nav.LocationChanged -= OnLocationChanged;
+        lifetime.Cancel();
+    }
+
+    sealed class SeriesBlock
+    {
+        public List<StoredReplay> Games { get; } = [];
+        public List<string> HomePlayers { get; init; } = [];
+        public List<string> AwayPlayers { get; init; } = [];
+        public string HomeKey { get; init; } = "";
+        public string AwayKey { get; init; } = "";
+        public Dictionary<long, bool> BlueIsHome { get; } = [];
+        public int HomeWins { get; set; }
+        public int AwayWins { get; set; }
+
+        public int? Score(StoredReplay game, bool home)
+        {
+            if (!BlueIsHome.TryGetValue(game.Id, out var blueHome))
+                return null;
+            return blueHome == home ? game.BlueScore : game.OrangeScore;
+        }
+    }
+
+    sealed class SeriesBoard
+    {
+        public List<StoredReplay> Games { get; init; } = [];
+        public List<SeriesBlock> Series { get; init; } = [];
+        public List<string> HomePlayers { get; init; } = [];
+        public List<string> AwayPlayers { get; init; } = [];
+        public Dictionary<long, bool> BlueIsHome { get; init; } = [];
+        public int HomeWins { get; init; }
+        public int AwayWins { get; init; }
+
+        public int? Score(StoredReplay game, bool home)
+        {
+            if (!BlueIsHome.TryGetValue(game.Id, out var blueHome))
+                return null;
+            return blueHome == home ? game.BlueScore : game.OrangeScore;
+        }
+
+        public bool Played(StoredReplay game, string name, bool home)
+        {
+            if (!BlueIsHome.TryGetValue(game.Id, out var blueHome))
+                return false;
+            var players = blueHome == home ? game.BluePlayers : game.OrangePlayers;
+            return players.Any(player => player.Equals(name, StringComparison.OrdinalIgnoreCase));
+        }
+    }
+
+    sealed record PlayerLine(string Name, int Games, int Wins, int Losses);
+}

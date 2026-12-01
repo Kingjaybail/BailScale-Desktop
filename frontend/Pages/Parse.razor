@@ -1,0 +1,645 @@
+@page "/parse"
+@using System.Globalization
+@using RLCoach.Frontend.Models
+@inject HttpClient Http
+@inject NavigationManager Nav
+@inject IJSRuntime Js
+
+<PageTitle>Parse</PageTitle>
+
+@if (!string.IsNullOrEmpty(error))
+{
+    <p class="text-danger">@error</p>
+}
+else if (match is null)
+{
+    <p class="muted">Opening @name...</p>
+}
+else
+{
+    <button class="bc-btn back-link" @onclick='() => Nav.NavigateTo("/")'>Replays</button>
+    <section class="bc-match-head">
+        <div class="score">
+            <div class="blue"><p>@match.BlueScore</p></div>
+            <div class="orange"><p>@match.OrangeScore</p></div>
+        </div>
+        <div class="bc-match-copy">
+            <h1>@(string.IsNullOrWhiteSpace(match.Name) ? name : match.Name)</h1>
+            <div class="replay-meta">
+                @foreach (var tag in (match.Playlist ?? "").Split('·', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+                {
+                    <div><span class="bc-tag">@tag</span></div>
+                }
+            </div>
+            <div class="extra-info">
+                @if (!string.IsNullOrWhiteSpace(match.Map))
+                {
+                    <div>@match.Map</div>
+                }
+                @if (match.DurationSeconds > 0)
+                {
+                    <div>@Clock(match.DurationSeconds)</div>
+                }
+            </div>
+        </div>
+    </section>
+    <div class="replay-players viewer-players">
+        <div class="blue team">
+            @foreach (var player in Team(0))
+            {
+                <div class="player">
+                    <span class="player-name">@player.Name <span class="core">@player.Offense.Goals · @player.Offense.Assists · @player.Offense.Saves</span></span>
+                </div>
+            }
+        </div>
+        <div class="orange team">
+            @foreach (var player in Team(1))
+            {
+                <div class="player">
+                    <span class="player-name">@player.Name <span class="core">@player.Offense.Goals · @player.Offense.Assists · @player.Offense.Saves</span></span>
+                </div>
+            }
+        </div>
+    </div>
+
+    <div class="replay-body">
+        <aside class="replay-menu">
+            <p class="menu-label">Stats</p>
+            <ul class="menu-list">
+                <li><button type="button" class="@Active("overview")" @onclick='() => section = "overview"'>Overview</button></li>
+                <li><button type="button" class="@Active("breakdown")" @onclick='() => section = "breakdown"'>Breakdown</button></li>
+                <li><button type="button" class="@Active("core")" @onclick='() => section = "core"'>Core</button></li>
+                <li><button type="button" class="@Active("ball")" @onclick='() => section = "ball"'>Ball</button></li>
+                <li><button type="button" class="@Active("demos")" @onclick='() => section = "demos"'>Demos</button></li>
+                <li><button type="button" class="@Active("shots")" @onclick='() => section = "shots"'>Shots</button></li>
+                <li><button type="button" class="@Active("passes")" @onclick='() => section = "passes"'>Passes</button></li>
+                <li><button type="button" class="@Active("recorded")" @onclick='() => section = "recorded"'>Recorded</button></li>
+            </ul>
+            <p class="menu-label">Boost</p>
+            <ul class="menu-list">
+                <li><button type="button" class="@Active("boost")" @onclick='() => section = "boost"'>Players</button></li>
+                <li><button type="button" class="@Active("pads")" @onclick='() => section = "pads"'>Pickup maps</button></li>
+            </ul>
+            <p class="menu-label">Positioning</p>
+            <ul class="menu-list">
+                <li><button type="button" class="@Active("positioning")" @onclick='() => section = "positioning"'>Positioning</button></li>
+                <li><button type="button" class="@Active("heatmaps")" @onclick='() => section = "heatmaps"'>Heatmaps</button></li>
+            </ul>
+            <p class="menu-label">Movement</p>
+            <ul class="menu-list">
+                <li><button type="button" class="@Active("movement")" @onclick='() => section = "movement"'>Players</button></li>
+                <li><button type="button" class="@Active("timeline")" @onclick='() => section = "timeline"'>Timeline</button></li>
+            </ul>
+            <p class="menu-label">Settings</p>
+            <ul class="menu-list">
+                <li><button type="button" class="@Active("camera")" @onclick='() => section = "camera"'>Camera &amp; Settings</button></li>
+            </ul>
+            <p class="menu-label">Export</p>
+            <ul class="menu-list">
+                <li><button type="button" class="@Active("export")" @onclick='() => section = "export"'>CSV export</button></li>
+            </ul>
+        </aside>
+        <div class="replay-details">
+            @if (section == "overview")
+            {
+                <h3 class="replay-section-title">Players overview</h3>
+                <div class="replay-table-wrap">
+                    <table class="table data-table replay-stat-table">
+                        <thead>
+                            <tr>
+                                <th></th>
+                                <th>Goals</th>
+                                <th>Assists</th>
+                                <th>Saves</th>
+                                <th>Passes</th>
+                                <th>50/50s</th>
+                                <th>Interceptions</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var player in Ordered)
+                            {
+                                <tr>
+                                    <td class="name @(player.Team == 0 ? "blue" : "orange")">@player.Name</td>
+                                    <td class="num">@player.Offense.Goals</td>
+                                    <td class="num">@player.Offense.Assists</td>
+                                    <td class="num">@player.Offense.Saves</td>
+                                    <td class="num">@player.Offense.PassesGiven</td>
+                                    <td class="num">@player.Challenges.FiftyFifties</td>
+                                    <td class="num">@player.Challenges.Interceptions</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            else if (section == "breakdown")
+            {
+                <h3 class="replay-section-title">Score breakdown</h3>
+                <p class="hint">Open a player to compare them with the average of the players in this replay. In coach mode this is a searchable stats dump. Otherwise it splits higher-is-better and lower-is-better. The arrow points up when the number is higher and down when it is lower. Green is better than that average. Red is worse.</p>
+                <ScoreBreakdown Players="ReplayBoard()" AverageLabel="Match avg" />
+            }
+            else if (section == "core")
+            {
+                <h3 class="replay-section-title">Core</h3>
+                <div class="replay-table-wrap">
+                    <table class="table data-table replay-stat-table">
+                        <thead>
+                            <tr>
+                                <th></th>
+                                <th>Score</th>
+                                <th>Shots</th>
+                                <th>Goals</th>
+                                <th>Shooting %</th>
+                                <th>Assists</th>
+                                <th>Saves</th>
+                                <th>Demos inflicted</th>
+                                <th>Demos taken</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var player in Ordered)
+                            {
+                                <tr>
+                                    <td class="name @(player.Team == 0 ? "blue" : "orange")">@player.Name</td>
+                                    <td class="num">@player.Offense.Score</td>
+                                    <td class="num">@player.Offense.Shots</td>
+                                    <td class="num">@player.Offense.Goals</td>
+                                    <td class="num">@ShootingText(player)</td>
+                                    <td class="num">@player.Offense.Assists</td>
+                                    <td class="num">@player.Offense.Saves</td>
+                                    <td class="num">@player.Challenges.DemosInflicted</td>
+                                    <td class="num">@player.Disruptions.DemosReceived</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <div class="bc-chart-row">
+                    <StatBars Series="@One("Score", player => player.Offense.Score)" Axis="Score" />
+                    <StatBars Series="@One("Shots", player => player.Offense.Shots)" Axis="Shots" />
+                    <StatBars Series="@One("Goals", player => player.Offense.Goals)" Axis="Goals" />
+                    <StatBars Series="@One("Shooting %", ShootingPercent)" Axis="Shooting %" Format="0.##" />
+                    <StatBars Series="@One("Assists", player => player.Offense.Assists)" Axis="Assists" />
+                    <StatBars Series="@One("Saves", player => player.Offense.Saves)" Axis="Saves" />
+                    <StatBars Series="@One("Demos inflicted", player => player.Challenges.DemosInflicted)" Axis="Demos inflicted" />
+                    <StatBars Series="@One("Demos taken", player => player.Disruptions.DemosReceived)" Axis="Demos taken" />
+                </div>
+            }
+            else if (section == "ball")
+            {
+                <h3 class="replay-section-title">Ball</h3>
+                <div class="replay-table-wrap">
+                    <table class="table data-table replay-stat-table">
+                        <thead>
+                            <tr>
+                                <th></th>
+                                <th>Time on ball</th>
+                                <th>Touches</th>
+                                <th>Behind ball</th>
+                                <th>In front</th>
+                                <th>Distance</th>
+                                <th>Furthest</th>
+                                <th>Too far</th>
+                                <th>In their goal</th>
+                                <th>Possession losses</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var player in Ordered)
+                            {
+                                <tr>
+                                    <td class="name @(player.Team == 0 ? "blue" : "orange")">@player.Name</td>
+                                    <td class="num">@StatText.Clock(player.BallControl.TimeOnBallSeconds)</td>
+                                    <td class="num">@player.BallControl.BallTouches</td>
+                                    <td class="num">@StatText.Clock(player.Positioning.BehindBallSeconds)</td>
+                                    <td class="num">@StatText.Clock(player.BadPlay.InFrontOfBallSeconds)</td>
+                                    <td class="num">@StatText.Meters(player.PositioningMistakes.BallDistance)</td>
+                                    <td class="num">@StatText.Clock(player.PositioningMistakes.FurthestFromBallSeconds)</td>
+                                    <td class="num">@StatText.Clock(player.PositioningMistakes.TooFarSeconds)</td>
+                                    <td class="num">@StatText.Clock(player.PositioningMistakes.InsideOpponentGoalSeconds)</td>
+                                    <td class="num">@player.BadPlay.PossessionLosses</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            else if (section == "demos")
+            {
+                <h3 class="replay-section-title">Demos</h3>
+                <div class="replay-table-wrap">
+                    <table class="table data-table replay-stat-table">
+                        <thead>
+                            <tr>
+                                <th></th>
+                                <th>Inflicted</th>
+                                <th>Taken</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var player in Ordered)
+                            {
+                                <tr>
+                                    <td class="name @(player.Team == 0 ? "blue" : "orange")">@player.Name</td>
+                                    <td class="num">@player.Challenges.DemosInflicted</td>
+                                    <td class="num">@player.Disruptions.DemosReceived</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            else if (section == "boost")
+            {
+                <h3 class="replay-section-title">Boost</h3>
+                <div class="replay-table-wrap">
+                    <table class="table data-table replay-stat-table">
+                        <thead>
+                            <tr>
+                                <th></th>
+                                <th>Average</th>
+                                <th>High boost</th>
+                                <th>Low boost</th>
+                                <th>Empty</th>
+                                <th>Wasted on ground</th>
+                                <th>Wasted at top speed</th>
+                                <th>Small pads</th>
+                                <th>Large pads</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var player in Ordered)
+                            {
+                                <tr>
+                                    <td class="name @(player.Team == 0 ? "blue" : "orange")">@player.Name</td>
+                                    <td class="num">@StatText.Percent(player.Boost.Average)</td>
+                                    <td class="num">@StatText.Clock(player.Boost.HighSeconds)</td>
+                                    <td class="num">@StatText.Clock(player.BoostMisuse.LowSeconds)</td>
+                                    <td class="num">@StatText.Clock(player.BoostMisuse.OutOfBoostSeconds)</td>
+                                    <td class="num">@StatText.BoostSpent(player.BoostMisuse.LostOnGround)</td>
+                                    <td class="num">@StatText.BoostSpent(player.BoostMisuse.LostWhileSupersonic)</td>
+                                    <td class="num">@player.BoostStealing.SmallPickupsOffense</td>
+                                    <td class="num">@player.BoostStealing.LargePickupsOffense</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            else if (section == "movement")
+            {
+                <h3 class="replay-section-title">Movement</h3>
+                <div class="replay-table-wrap">
+                    <table class="table data-table replay-stat-table">
+                        <thead>
+                            <tr>
+                                <th></th>
+                                <th>Average speed</th>
+                                <th>% of max</th>
+                                <th>Distance</th>
+                                <th>Supersonic</th>
+                                <th>Boost speed</th>
+                                <th>Stopped</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var player in Ordered)
+                            {
+                                <tr>
+                                    <td class="name @(player.Team == 0 ? "blue" : "orange")">@player.Name</td>
+                                    <td class="num">@StatText.SpeedNumber(player.Speed.AverageSpeed)</td>
+                                    <td class="num">@StatText.PercentOfMax(player.Speed.AverageSpeed)</td>
+                                    <td class="num">@StatText.Distance(player.Movement.DistanceTraveled)</td>
+                                    <td class="num">@StatText.Clock(player.Speed.SupersonicSeconds)</td>
+                                    <td class="num">@StatText.Clock(player.Speed.BoostSpeedSeconds)</td>
+                                    <td class="num">@StatText.Clock(player.Inefficiency.SpeedStopSeconds)</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+                <div class="bc-chart-row">
+                    <StatBars Series="@One("Speed", player => player.Speed.AverageSpeed)" Axis="Speed (uu/s)" />
+                    <StatBars Series="@One("Distance", player => player.Movement.DistanceTraveled / 100000.0)" Axis="Distance (km)" Format="0.00" />
+                </div>
+                <StatBars Series="@SpeedBands()" Axis="Seconds" />
+                <p class="hint">Supersonic is about 2200 or faster. Boost speed is about 1410 to 2200. Stopped is under 300. Time on the ground, time in the air, and powerslide are not recorded here.</p>
+            }
+            else if (section == "camera")
+            {
+                <h3 class="replay-section-title">Camera &amp; Settings</h3>
+                <div class="replay-table-wrap">
+                    <table class="table data-table replay-stat-table">
+                        <thead>
+                            <tr>
+                                <th></th>
+                                <th>Steering</th>
+                                <th>FOV</th>
+                                <th>Height</th>
+                                <th>Pitch</th>
+                                <th>Distance</th>
+                                <th>Stiffness</th>
+                                <th>Swivel</th>
+                                <th>Transition</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var player in Ordered)
+                            {
+                                <tr>
+                                    <td class="name @(player.Team == 0 ? "blue" : "orange")">@player.Name</td>
+                                    <td class="num">@Setting(player.SteeringSensitivity)</td>
+                                    <td class="num">@Setting(player.Camera.Fov)</td>
+                                    <td class="num">@Setting(player.Camera.Height)</td>
+                                    <td class="num">@Setting(player.Camera.Pitch, "0.#")</td>
+                                    <td class="num">@Setting(player.Camera.Distance)</td>
+                                    <td class="num">@Setting(player.Camera.Stiffness, "0.##")</td>
+                                    <td class="num">@Setting(player.Camera.SwivelSpeed, "0.#")</td>
+                                    <td class="num">@Setting(player.Camera.TransitionSpeed, "0.#")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
+            else if (section == "export")
+            {
+                <h3 class="replay-section-title">CSV export</h3>
+                <p class="hint">Downloads one row per player, with the stats shown in this replay.</p>
+                <button class="bc-btn primary" @onclick="ExportCsv">Download CSV</button>
+            }
+            else if (section == "recorded")
+            {
+                <h3 class="replay-section-title">Recorded stats</h3>
+                @foreach (var player in Ordered)
+                {
+                    <details class="recorded">
+                        <summary class="@(player.Team == 0 ? "blue-score" : "orange-score")">@player.Name</summary>
+                        <ul>
+                            @foreach (var stat in player.RecordedStats ?? [])
+                            {
+                                <li><span>@stat.Key</span><span>@stat.Value</span></li>
+                            }
+                        </ul>
+                    </details>
+                }
+            }
+            else if (chartsBusy && charts is null)
+            {
+                <p class="analysis-wait">Reading field maps...</p>
+            }
+            else if (charts is not null)
+            {
+                <ReplayCharts Report="charts" Section="@ChartSection" />
+            }
+        </div>
+    </div>
+}
+
+@code {
+    string? name;
+    long id;
+    ParsedMatch? match;
+    AnalysisReport? charts;
+    bool chartsBusy;
+    string? error;
+    string section = "overview";
+
+    IEnumerable<PlayerResult> Ordered =>
+        (match?.Players ?? []).OrderBy(player => player.Team).ThenBy(player => player.Name);
+
+    string Active(string name) => section == name ? "is-active" : "";
+
+    List<ScoreBoardPlayer> ReplayBoard() =>
+        Ordered.Select(player => new ScoreBoardPlayer
+        {
+            Name = player.Name,
+            Team = player.Team,
+            Games = 1,
+            Values = ScoreBoard.All.ToDictionary(stat => stat.Key, stat => ReplayValue(player, stat.Key), StringComparer.Ordinal)
+        }).ToList();
+
+    static double ReplayValue(PlayerResult player, string key) => key switch
+    {
+        "goals" => player.Offense.Goals,
+        "assists" => player.Offense.Assists,
+        "saves" => player.Offense.Saves,
+        "supersonic" => player.Speed.SupersonicSeconds,
+        "boostSpeed" => player.Speed.BoostSpeedSeconds,
+        "timeOnBall" => player.BallControl.TimeOnBallSeconds,
+        "ballTouches" => player.BallControl.BallTouches,
+        "distance" => player.Movement.DistanceTraveled,
+        "averageSpeed" => player.Speed.AverageSpeed,
+        "boostAverage" => player.Boost.Average,
+        "boostHigh" => player.Boost.HighSeconds,
+        "passesGiven" => player.Offense.PassesGiven,
+        "fifties" => player.Challenges.FiftyFifties,
+        "interceptions" => player.Challenges.Interceptions,
+        "selfTouches" => player.BallControl.SelfTouches,
+        "passesReceived" => player.Offense.PassesReceived,
+        "behindBall" => player.Positioning.BehindBallSeconds,
+        "demosInflicted" => player.Challenges.DemosInflicted,
+        "smallPads" => player.BoostStealing.SmallPickupsOffense,
+        "largePads" => player.BoostStealing.LargePickupsOffense,
+        "ballDistance" => player.PositioningMistakes.BallDistance,
+        "furthest" => player.PositioningMistakes.FurthestFromBallSeconds,
+        "boostLostGround" => player.BoostMisuse.LostOnGround,
+        "inFront" => player.BadPlay.InFrontOfBallSeconds,
+        "demosReceived" => player.Disruptions.DemosReceived,
+        "possessionLosses" => player.BadPlay.PossessionLosses,
+        "boostLostSupersonic" => player.BoostMisuse.LostWhileSupersonic,
+        "inOpponentGoal" => player.PositioningMistakes.InsideOpponentGoalSeconds,
+        "outOfBoost" => player.BoostMisuse.OutOfBoostSeconds,
+        "boostLow" => player.BoostMisuse.LowSeconds,
+        "slow" => player.Inefficiency.SpeedStopSeconds,
+        _ => 0
+    };
+
+    string ChartSection => section switch
+    {
+        "pads" => "Boost pads",
+        "shots" => "Goals",
+        "positioning" => "Positioning",
+        "heatmaps" => "Heatmaps",
+        "timeline" => "Timeline",
+        "passes" => "Passes",
+        _ => "Heatmaps"
+    };
+
+    static readonly string[] Palette = ["#4aa3ff", "#22d3ee", "#3dcc84", "#ee6f58", "#e6c200", "#f472b6", "#c084fc", "#a3e635"];
+
+    List<PlayerResult> Roster => Ordered.ToList();
+
+    string Paint(int index) => Palette[index % Palette.Length];
+
+    List<BarSeries> One(string label, Func<PlayerResult, double> value) => [Band(label, value)];
+
+    static double ShootingPercent(PlayerResult player) =>
+        player.Offense.Shots <= 0 ? 0 : 100.0 * player.Offense.Goals / player.Offense.Shots;
+
+    static string ShootingText(PlayerResult player) =>
+        ShootingPercent(player).ToString("0.00", CultureInfo.InvariantCulture) + "%";
+
+    List<BarSeries> SpeedBands() =>
+    [
+        Band("Supersonic", player => player.Speed.SupersonicSeconds),
+        Band("Boost speed", player => player.Speed.BoostSpeedSeconds),
+        Band("Stopped", player => player.Inefficiency.SpeedStopSeconds)
+    ];
+
+    BarSeries Band(string label, Func<PlayerResult, double> value)
+    {
+        var series = new BarSeries { Label = label };
+        var roster = Roster;
+        for (int i = 0; i < roster.Count; i++)
+            series.Points.Add(new BarPoint { Name = roster[i].Name, Color = Paint(i), Value = value(roster[i]) });
+        return series;
+    }
+
+    static string Setting(float value, string format = "0.##") =>
+        Math.Abs(value) > 0.001f ? value.ToString(format, CultureInfo.InvariantCulture) : "—";
+
+    async Task ExportCsv()
+    {
+        if (match is null)
+            return;
+        var lines = new List<string>
+        {
+            "Player,Team,Score,Shots,Goals,Shooting %,Assists,Saves,Passes given,Passes received,Fifty fifties,Interceptions,Demos inflicted,Demos taken,Time on ball,Touches,Behind ball,In front,Distance from ball,Average speed,Percent of max speed,Distance traveled,Supersonic,Boost speed,Stopped,Average boost,High boost,Low boost,Empty,Boost wasted on ground,Boost wasted at top speed,Small pads,Large pads,Steering,FOV,Height,Pitch,Camera distance,Stiffness,Swivel,Transition"
+        };
+        foreach (var player in Ordered)
+        {
+            var cells = new string[]
+            {
+                Csv(player.Name),
+                player.Team == 0 ? "Blue" : "Orange",
+                player.Offense.Score.ToString(),
+                player.Offense.Shots.ToString(),
+                player.Offense.Goals.ToString(),
+                ShootingPercent(player).ToString("0.00", CultureInfo.InvariantCulture),
+                player.Offense.Assists.ToString(),
+                player.Offense.Saves.ToString(),
+                player.Offense.PassesGiven.ToString(),
+                player.Offense.PassesReceived.ToString(),
+                player.Challenges.FiftyFifties.ToString(),
+                player.Challenges.Interceptions.ToString(),
+                player.Challenges.DemosInflicted.ToString(),
+                player.Disruptions.DemosReceived.ToString(),
+                player.BallControl.TimeOnBallSeconds.ToString(CultureInfo.InvariantCulture),
+                player.BallControl.BallTouches.ToString(),
+                player.Positioning.BehindBallSeconds.ToString(CultureInfo.InvariantCulture),
+                player.BadPlay.InFrontOfBallSeconds.ToString(CultureInfo.InvariantCulture),
+                player.PositioningMistakes.BallDistance.ToString(CultureInfo.InvariantCulture),
+                player.Speed.AverageSpeed.ToString(CultureInfo.InvariantCulture),
+                StatText.PercentOfMaxValue(player.Speed.AverageSpeed).ToString("0.##", CultureInfo.InvariantCulture),
+                player.Movement.DistanceTraveled.ToString(CultureInfo.InvariantCulture),
+                player.Speed.SupersonicSeconds.ToString(CultureInfo.InvariantCulture),
+                player.Speed.BoostSpeedSeconds.ToString(CultureInfo.InvariantCulture),
+                player.Inefficiency.SpeedStopSeconds.ToString(CultureInfo.InvariantCulture),
+                player.Boost.Average.ToString(CultureInfo.InvariantCulture),
+                player.Boost.HighSeconds.ToString(CultureInfo.InvariantCulture),
+                player.BoostMisuse.LowSeconds.ToString(CultureInfo.InvariantCulture),
+                player.BoostMisuse.OutOfBoostSeconds.ToString(CultureInfo.InvariantCulture),
+                player.BoostMisuse.LostOnGround.ToString(CultureInfo.InvariantCulture),
+                player.BoostMisuse.LostWhileSupersonic.ToString(CultureInfo.InvariantCulture),
+                player.BoostStealing.SmallPickupsOffense.ToString(),
+                player.BoostStealing.LargePickupsOffense.ToString(),
+                player.SteeringSensitivity.ToString(CultureInfo.InvariantCulture),
+                player.Camera.Fov.ToString(CultureInfo.InvariantCulture),
+                player.Camera.Height.ToString(CultureInfo.InvariantCulture),
+                player.Camera.Pitch.ToString(CultureInfo.InvariantCulture),
+                player.Camera.Distance.ToString(CultureInfo.InvariantCulture),
+                player.Camera.Stiffness.ToString(CultureInfo.InvariantCulture),
+                player.Camera.SwivelSpeed.ToString(CultureInfo.InvariantCulture),
+                player.Camera.TransitionSpeed.ToString(CultureInfo.InvariantCulture)
+            };
+            lines.Add(string.Join(",", cells));
+        }
+
+        var title = string.IsNullOrWhiteSpace(match.Name) ? name : match.Name;
+        var file = string.IsNullOrWhiteSpace(title) ? "replay.csv" : title + ".csv";
+        await Js.InvokeVoidAsync("bailscaleDownload", file, string.Join("\n", lines));
+    }
+
+    static string Csv(string value)
+    {
+        if (value.Contains(',') || value.Contains('"') || value.Contains('\n'))
+            return "\"" + value.Replace("\"", "\"\"") + "\"";
+        return value;
+    }
+
+    IEnumerable<PlayerResult> Team(int team) =>
+        (match?.Players ?? []).Where(player => player.Team == team);
+
+    static string Clock(double seconds)
+    {
+        var time = TimeSpan.FromSeconds(seconds);
+        return $"{(int)time.TotalMinutes:00}:{time.Seconds:00}";
+    }
+
+    protected override async Task OnInitializedAsync()
+    {
+        var uri = Nav.ToAbsoluteUri(Nav.Uri);
+        if (!string.IsNullOrEmpty(uri.Query))
+        {
+            foreach (var part in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+            {
+                var pieces = part.Split('=', 2);
+                if (pieces.Length != 2)
+                    continue;
+
+                var value = Uri.UnescapeDataString(pieces[1]);
+                if (pieces[0] == "name")
+                    name = value;
+                else if (pieces[0] == "id")
+                    long.TryParse(value, out id);
+            }
+        }
+
+        if (id == 0)
+        {
+            error = "No replay was selected.";
+            return;
+        }
+
+        try
+        {
+            var response = await Http.PostAsJsonAsync("api/replays/parse", new { id });
+            if (!response.IsSuccessStatusCode)
+            {
+                error = "Could not parse " + name;
+                return;
+            }
+
+            match = await response.Content.ReadFromJsonAsync<ParsedMatch>();
+            _ = LoadCharts();
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    async Task LoadCharts()
+    {
+        chartsBusy = true;
+        await InvokeAsync(StateHasChanged);
+        try
+        {
+            var response = await Http.PostAsJsonAsync("api/analysis", new { replayIds = new[] { id } });
+            if (response.IsSuccessStatusCode)
+                charts = await response.Content.ReadFromJsonAsync<AnalysisReport>();
+        }
+        catch (Exception ex)
+        {
+            error = string.IsNullOrEmpty(error) ? ex.Message : error;
+        }
+        finally
+        {
+            chartsBusy = false;
+            await InvokeAsync(StateHasChanged);
+        }
+    }
+
+}

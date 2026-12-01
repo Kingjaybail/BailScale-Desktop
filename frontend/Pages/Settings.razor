@@ -1,0 +1,450 @@
+@page "/settings"
+@inject HttpClient Http
+@inject AppSettingsState AppSettings
+@inject AiSession Session
+@implements IDisposable
+
+<PageTitle>Settings</PageTitle>
+
+<div class="settings-page">
+    <header class="settings-hero">
+        <div>
+            <p class="settings-kicker">Preferences</p>
+            <h1>Settings</h1>
+            <p class="settings-lead">Local controls for coach mode, feature equations, and tendency training. Nothing leaves this computer.</p>
+        </div>
+        <div class="settings-status @(string.IsNullOrEmpty(error) ? "" : "bad")">
+            @if (!string.IsNullOrEmpty(error))
+            {
+                <span>@error</span>
+            }
+            else if (!string.IsNullOrEmpty(status))
+            {
+                <span>@status</span>
+            }
+            else
+            {
+                <span>Changes save as you go.</span>
+            }
+        </div>
+    </header>
+
+    <section class="settings-panel coach-panel @(draft.CoachMode ? "on" : "")">
+        <div class="settings-panel-copy">
+            <h2>Coach mode</h2>
+            <p>Raw searchable stats instead of positive/negative boards. Notes cite averages, gaps, and equation weights.</p>
+        </div>
+        <button type="button" class="settings-switch @(draft.CoachMode ? "on" : "")" role="switch" aria-checked="@draft.CoachMode" @onclick="ToggleCoachMode">
+            <span class="settings-switch-track"><span class="settings-switch-knob"></span></span>
+            <span class="settings-switch-label">@(draft.CoachMode ? "On" : "Off")</span>
+        </button>
+    </section>
+
+    <section class="settings-panel">
+        <div class="settings-section-head">
+            <h2>Notes</h2>
+            <p>How the model chooses and balances written feedback.</p>
+        </div>
+        <div class="settings-rows">
+            <div class="settings-row">
+                <div>
+                    <div class="settings-label">Comparison baseline</div>
+                    <div class="settings-help">What each player number is compared against.</div>
+                </div>
+                <div class="settings-seg">
+                    <button type="button" class="@(draft.Baseline == "lobby" ? "on" : null)" @onclick='() => SetBaseline("lobby")'>Lobby</button>
+                    <button type="button" class="@(draft.Baseline == "winners" ? "on" : null)" @onclick='() => SetBaseline("winners")'>Winners</button>
+                    <button type="button" class="@(draft.Baseline == "losers" ? "on" : null)" @onclick='() => SetBaseline("losers")'>Losers</button>
+                </div>
+            </div>
+            <div class="settings-row">
+                <div>
+                    <div class="settings-label">Note pairs</div>
+                    <div class="settings-help">How many strength/weakness pairs to write.</div>
+                </div>
+                <div class="settings-seg">
+                    @foreach (var n in new[] { 1, 2, 3 })
+                    {
+                        <button type="button" class="@(draft.NotePairs == n ? "on" : null)" @onclick="() => SetPairs(n)">@n</button>
+                    }
+                </div>
+            </div>
+            <div class="settings-row">
+                <div>
+                    <div class="settings-label">Matched pairs</div>
+                    <div class="settings-help">Require equal strengths and weaknesses.</div>
+                </div>
+                <button type="button" class="settings-switch compact @(draft.RequireBalancedNotes ? "on" : "")" role="switch" aria-checked="@draft.RequireBalancedNotes" @onclick="ToggleBalanced">
+                    <span class="settings-switch-track"><span class="settings-switch-knob"></span></span>
+                    <span class="settings-switch-label">@(draft.RequireBalancedNotes ? "On" : "Off")</span>
+                </button>
+            </div>
+        </div>
+    </section>
+
+    <section class="settings-panel">
+        <div class="settings-section-head">
+            <h2>Feature equation</h2>
+            <p>Limit ranking and notes to a chosen set of recorded stats.</p>
+        </div>
+        <div class="settings-toolbar">
+            <input class="settings-input" placeholder="Equation name" @bind="equationName" @bind:event="oninput" />
+            <button type="button" class="settings-btn primary" @onclick="SaveEquation" disabled="@(selectedFeatures.Count == 0 || string.IsNullOrWhiteSpace(equationName))">Save</button>
+            <button type="button" class="settings-btn" @onclick="SelectAllFeatures">All</button>
+            <button type="button" class="settings-btn" @onclick="ClearFeatures">Clear</button>
+        </div>
+        @if (draft.Equations.Count > 0)
+        {
+            <div class="equation-list">
+                @foreach (var equation in draft.Equations)
+                {
+                    <div class="equation-item @(draft.ActiveEquationId == equation.Id ? "active" : null)">
+                        <button type="button" class="equation-main" @onclick="() => ActivateEquation(equation.Id)">
+                            <strong>@equation.Name</strong>
+                            <span>@equation.Features.Count features@(draft.ActiveEquationId == equation.Id ? " · active" : "")</span>
+                        </button>
+                        <button type="button" class="settings-btn ghost" @onclick="() => LoadEquation(equation)">Edit</button>
+                        <button type="button" class="settings-btn ghost" @onclick="() => DeleteEquation(equation.Id)">Delete</button>
+                    </div>
+                }
+                @if (!string.IsNullOrEmpty(draft.ActiveEquationId))
+                {
+                    <button type="button" class="settings-btn" @onclick="ClearActiveEquation">Clear active equation</button>
+                }
+            </div>
+        }
+        <div class="feature-picker">
+            <div class="feature-picker-meta">
+                <span>@selectedFeatures.Count selected</span>
+                <span class="muted">Tap a stat to include it</span>
+            </div>
+            <div class="feature-tiles">
+                @foreach (var item in catalog)
+                {
+                    <button type="button" class="feature-tile @(selectedFeatures.Contains(item.Key) ? "on" : null)" @onclick="() => FlipFeature(item.Key)">
+                        <span class="feature-tile-name">@item.Label</span>
+                        <span class="feature-tile-meta">@(item.HigherIsBetter ? "higher better" : "lower better")</span>
+                    </button>
+                }
+            </div>
+        </div>
+    </section>
+
+    <section class="settings-panel">
+        <div class="settings-section-head">
+            <h2>Train tendencies</h2>
+            <p>Fit a local model on the last AI game selection. Does not fine-tune the language model.</p>
+        </div>
+        <div class="settings-rows">
+            <div class="settings-row">
+                <div>
+                    <div class="settings-label">Target</div>
+                    <div class="settings-help">What the tendency model tries to separate.</div>
+                </div>
+                <div class="settings-seg">
+                    <button type="button" class="@(trainTarget == "win" ? "on" : null)" @onclick='() => trainTarget = "win"'>Win / loss</button>
+                    <button type="button" class="@(trainTarget == "difference" ? "on" : null)" @onclick='() => trainTarget = "difference"'>Goal diff</button>
+                    <button type="button" class="@(trainTarget == "score" ? "on" : null)" @onclick='() => trainTarget = "score"'>Box score</button>
+                </div>
+            </div>
+            <div class="settings-row stack">
+                <div>
+                    <div class="settings-label">Player</div>
+                    <div class="settings-help">
+                        @if (Session.ReplayIds.Length == 0)
+                        {
+                            <text>Select games on AI analysis first.</text>
+                        }
+                        else
+                        {
+                            <text>@Session.ReplayIds.Length games from the last AI selection.</text>
+                        }
+                    </div>
+                </div>
+                <div class="settings-toolbar tight">
+                    <input class="settings-input" placeholder="Exact player name" @bind="trainPlayer" @bind:event="oninput" />
+                    <button type="button" class="settings-btn primary" disabled="@(Session.ReplayIds.Length == 0 || string.IsNullOrWhiteSpace(trainPlayer) || training)" @onclick="Train">@(training ? "Training..." : "Train")</button>
+                    @if (draft.Tendency is not null)
+                    {
+                        <button type="button" class="settings-btn" @onclick="ClearTendency">Clear</button>
+                    }
+                </div>
+            </div>
+        </div>
+        @if (draft.Tendency is not null)
+        {
+            <div class="tendency-card">
+                <div class="tendency-head">
+                    <strong>@draft.Tendency.Player</strong>
+                    <span>@draft.Tendency.Games games · explained @draft.Tendency.Explained.ToString("0.0")% · @draft.Tendency.TrainedAt.ToLocalTime().ToString("g")</span>
+                </div>
+                <ul class="tendency-weights">
+                    @foreach (var weight in draft.Tendency.Weights.OrderByDescending(item => item.Share))
+                    {
+                        <li>
+                            <span>@weight.Label</span>
+                            <span class="bar"><span style="@($"width:{Math.Clamp(weight.Share, 0, 100).ToString(System.Globalization.CultureInfo.InvariantCulture)}%")"></span></span>
+                            <span>@weight.Share.ToString("0.0")%</span>
+                        </li>
+                    }
+                </ul>
+            </div>
+        }
+    </section>
+
+    <footer class="settings-foot">
+        <button type="button" class="settings-btn primary" @onclick="Persist" disabled="@busy">Save all</button>
+        <span class="muted">Stored in the local BailScale data folder.</span>
+    </footer>
+</div>
+
+@code {
+    AppSettingsModel draft = new();
+    List<FeatureCatalogItem> catalog = [];
+    readonly HashSet<string> selectedFeatures = new(StringComparer.OrdinalIgnoreCase);
+    string equationName = "";
+    string trainPlayer = "";
+    string trainTarget = "win";
+    string error = "";
+    string status = "";
+    bool busy;
+    bool training;
+
+    protected override async Task OnInitializedAsync()
+    {
+        AppSettings.Changed += OnSettingsChanged;
+        draft = Clone(AppSettings.Current);
+        if (!string.IsNullOrWhiteSpace(Session.Player))
+            trainPlayer = Session.Player;
+        try
+        {
+            catalog = await Http.GetFromJsonAsync<List<FeatureCatalogItem>>("api/features/catalog") ?? [];
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+
+        var active = draft.Equations.FirstOrDefault(item => item.Id == draft.ActiveEquationId);
+        if (active is not null)
+            LoadEquation(active);
+    }
+
+    public void Dispose() => AppSettings.Changed -= OnSettingsChanged;
+
+    void OnSettingsChanged()
+    {
+        draft = Clone(AppSettings.Current);
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    async Task ToggleCoachMode()
+    {
+        draft.CoachMode = !draft.CoachMode;
+        await Persist();
+    }
+
+    async Task ToggleBalanced()
+    {
+        draft.RequireBalancedNotes = !draft.RequireBalancedNotes;
+        await Persist();
+    }
+
+    async Task SetBaseline(string baseline)
+    {
+        draft.Baseline = baseline;
+        await Persist();
+    }
+
+    async Task SetPairs(int pairs)
+    {
+        draft.NotePairs = pairs;
+        await Persist();
+    }
+
+    void FlipFeature(string key)
+    {
+        if (!selectedFeatures.Add(key))
+            selectedFeatures.Remove(key);
+    }
+
+    void SelectAllFeatures()
+    {
+        selectedFeatures.Clear();
+        foreach (var item in catalog)
+            selectedFeatures.Add(item.Key);
+    }
+
+    void ClearFeatures() => selectedFeatures.Clear();
+
+    void LoadEquation(FeatureEquationModel equation)
+    {
+        equationName = equation.Name;
+        selectedFeatures.Clear();
+        foreach (var key in equation.Features)
+            selectedFeatures.Add(key);
+    }
+
+    async Task SaveEquation()
+    {
+        var existing = draft.Equations.FirstOrDefault(item =>
+            string.Equals(item.Name, equationName.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (existing is null)
+        {
+            existing = new FeatureEquationModel { Id = Guid.NewGuid().ToString("N") };
+            draft.Equations.Add(existing);
+        }
+
+        existing.Name = equationName.Trim();
+        existing.Features = selectedFeatures.OrderBy(key => key, StringComparer.OrdinalIgnoreCase).ToList();
+        draft.ActiveEquationId = existing.Id;
+        await Persist();
+        status = "Saved equation \"" + existing.Name + "\" and set it active.";
+    }
+
+    async Task ActivateEquation(string id)
+    {
+        draft.ActiveEquationId = id;
+        var equation = draft.Equations.FirstOrDefault(item => item.Id == id);
+        if (equation is not null)
+            LoadEquation(equation);
+        await Persist();
+    }
+
+    async Task ClearActiveEquation()
+    {
+        draft.ActiveEquationId = "";
+        await Persist();
+    }
+
+    async Task DeleteEquation(string id)
+    {
+        draft.Equations.RemoveAll(item => item.Id == id);
+        if (draft.ActiveEquationId == id)
+            draft.ActiveEquationId = "";
+        await Persist();
+    }
+
+    async Task Train()
+    {
+        if (Session.ReplayIds.Length == 0 || string.IsNullOrWhiteSpace(trainPlayer))
+            return;
+        training = true;
+        error = "";
+        status = "";
+        try
+        {
+            var response = await Http.PostAsJsonAsync("api/tendencies/train", new
+            {
+                replayIds = Session.ReplayIds,
+                player = trainPlayer,
+                target = trainTarget,
+                featureKeys = selectedFeatures.Count > 0 ? selectedFeatures.ToArray() : null
+            });
+            if (!response.IsSuccessStatusCode)
+            {
+                var problem = await response.Content.ReadFromJsonAsync<ApiMessage>();
+                error = string.IsNullOrWhiteSpace(problem?.Message) ? "Training failed." : problem.Message;
+                return;
+            }
+
+            var model = await response.Content.ReadFromJsonAsync<TendencyModelDto>();
+            draft.Tendency = model;
+            await Persist();
+            status = "Trained tendency model for " + trainPlayer + ".";
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            training = false;
+        }
+    }
+
+    async Task ClearTendency()
+    {
+        try
+        {
+            var response = await Http.DeleteAsync("api/tendencies");
+            if (response.IsSuccessStatusCode)
+            {
+                var loaded = await response.Content.ReadFromJsonAsync<AppSettingsModel>();
+                if (loaded is not null)
+                {
+                    draft = Clone(loaded);
+                    AppSettings.Replace(loaded);
+                    status = "Cleared trained model.";
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+    }
+
+    async Task Persist()
+    {
+        busy = true;
+        error = "";
+        try
+        {
+            draft.NotePairs = Math.Clamp(draft.NotePairs, 1, 3);
+            var response = await Http.PutAsJsonAsync("api/settings", draft);
+            if (!response.IsSuccessStatusCode)
+            {
+                error = "Could not save settings.";
+                return;
+            }
+
+            var saved = await response.Content.ReadFromJsonAsync<AppSettingsModel>() ?? draft;
+            draft = Clone(saved);
+            AppSettings.Replace(saved);
+            if (string.IsNullOrEmpty(status) || status == "Settings saved.")
+                status = "Settings saved.";
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+        }
+    }
+
+    static AppSettingsModel Clone(AppSettingsModel source) => new()
+    {
+        CoachMode = source.CoachMode,
+        Baseline = source.Baseline,
+        NotePairs = source.NotePairs,
+        RequireBalancedNotes = source.RequireBalancedNotes,
+        ActiveEquationId = source.ActiveEquationId,
+        LastModeFilter = source.LastModeFilter,
+        Equations = source.Equations.Select(item => new FeatureEquationModel
+        {
+            Id = item.Id,
+            Name = item.Name,
+            Features = item.Features.ToList()
+        }).ToList(),
+        Tendency = source.Tendency is null ? null : new TendencyModelDto
+        {
+            Player = source.Tendency.Player,
+            Target = source.Tendency.Target,
+            EquationId = source.Tendency.EquationId,
+            TrainedAt = source.Tendency.TrainedAt,
+            Games = source.Tendency.Games,
+            Rows = source.Tendency.Rows,
+            Explained = source.Tendency.Explained,
+            Weights = source.Tendency.Weights.Select(item => new TendencyWeightDto
+            {
+                Key = item.Key,
+                Label = item.Label,
+                Weight = item.Weight,
+                Share = item.Share
+            }).ToList()
+        }
+    };
+}

@@ -1,0 +1,41 @@
+@implements IDisposable
+@inject NavigationManager Nav
+
+<nav class="topnav">
+    <a class="topnav-link @Active("/")" href="/" @onclick="GoReplays" @onclick:preventDefault>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v2H4V5zm0 6h16v2H4v-2zm0 6h10v2H4v-2z"/></svg>
+        <span>Replays</span>
+    </a>
+    <a class="topnav-link @Active("/groups")" href="/groups" @onclick="GoGroups" @onclick:preventDefault>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3zm0 2.2L6.5 8 12 11.1 17.5 8 12 5.2zM6 9.7v6.2l5 2.8v-6.2L6 9.7zm7 9 5-2.8V9.7l-5 2.8v6.2z"/></svg>
+        <span>Replay Groups</span>
+    </a>
+    <a class="topnav-link @Active("/upload")" href="/upload" @onclick="GoUpload" @onclick:preventDefault>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 16V7.8L8.4 10.4 7 9l5-5 5 5-1.4 1.4L13 7.8V16h-2zM5 18h14v2H5v-2z"/></svg>
+        <span>Upload</span>
+    </a>
+</nav>
+
+@code {
+    protected override void OnInitialized() => Nav.LocationChanged += OnLocationChanged;
+
+    void OnLocationChanged(object? sender, LocationChangedEventArgs e) => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => Nav.LocationChanged -= OnLocationChanged;
+
+    void GoReplays() => Nav.NavigateTo("/");
+    void GoGroups() => Nav.NavigateTo("/groups");
+    void GoUpload() => Nav.NavigateTo("/upload");
+
+    string Active(string path)
+    {
+        var current = "/" + Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].Trim('/');
+        if (current.Length > 1)
+            current = current.TrimEnd('/');
+        if (path == "/")
+            return current == "/" ? "active" : "";
+        return current.Equals(path, StringComparison.OrdinalIgnoreCase)
+            || current.StartsWith(path + "/", StringComparison.OrdinalIgnoreCase)
+            ? "active" : "";
+    }
+}
